@@ -49,6 +49,7 @@ struct NativeWritePlan {
     has_filter_delete: bool,
     has_filter_patch: bool,
     has_condition: bool,
+    distance_metric: Option<Value>,
 }
 
 impl NativeWritePlan {
@@ -963,7 +964,10 @@ async fn portable_write(
                 },
             })
             .collect::<Vec<_>>();
-        state.turbopuffer().upsert(namespace, &docs).await?;
+        state
+            .turbopuffer()
+            .upsert_with_distance_metric(namespace, &docs, plan.distance_metric.as_ref())
+            .await?;
     }
     if !plan.patches.is_empty() {
         let docs = plan
@@ -1039,6 +1043,10 @@ fn native_write_plan_with_trusted_attrs(
     let stamp_value = Value::from(stamp_ms);
     let mut plan = NativeWritePlan {
         has_condition: has_write_condition(obj),
+        distance_metric: obj
+            .get("distance_metric")
+            .filter(|value| !value.is_null())
+            .cloned(),
         ..NativeWritePlan::default()
     };
 

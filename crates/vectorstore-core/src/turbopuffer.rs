@@ -493,6 +493,15 @@ pub trait TurbopufferClient: Send + Sync {
         docs: &[UpsertDoc],
     ) -> Result<TurbopufferWriteOutcome, TurbopufferError>;
 
+    async fn upsert_with_distance_metric(
+        &self,
+        namespace: &str,
+        docs: &[UpsertDoc],
+        _distance_metric: Option<&Value>,
+    ) -> Result<TurbopufferWriteOutcome, TurbopufferError> {
+        self.upsert(namespace, docs).await
+    }
+
     /// Column-level merge. Calls turbopuffer `patch_rows`: only the supplied
     /// attribute keys are written; everything else on the existing row stays.
     /// Vectors cannot be patched upstream.
@@ -1057,6 +1066,17 @@ impl TurbopufferClient for RoutingTurbopufferClient {
     ) -> Result<TurbopufferWriteOutcome, TurbopufferError> {
         self.client_for_namespace(Some(namespace))?
             .upsert(namespace, docs)
+            .await
+    }
+
+    async fn upsert_with_distance_metric(
+        &self,
+        namespace: &str,
+        docs: &[UpsertDoc],
+        distance_metric: Option<&Value>,
+    ) -> Result<TurbopufferWriteOutcome, TurbopufferError> {
+        self.client_for_namespace(Some(namespace))?
+            .upsert_with_distance_metric(namespace, docs, distance_metric)
             .await
     }
 

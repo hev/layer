@@ -2406,8 +2406,21 @@ impl TurbopufferClient for MetricsTurbopufferClient {
         namespace: &str,
         docs: &[UpsertDoc],
     ) -> Result<TurbopufferWriteOutcome, TurbopufferError> {
+        self.upsert_with_distance_metric(namespace, docs, None)
+            .await
+    }
+
+    async fn upsert_with_distance_metric(
+        &self,
+        namespace: &str,
+        docs: &[UpsertDoc],
+        distance_metric: Option<&serde_json::Value>,
+    ) -> Result<TurbopufferWriteOutcome, TurbopufferError> {
         self.metrics.inc_tpuf_inflight();
-        let result = self.inner.upsert(namespace, docs).await;
+        let result = self
+            .inner
+            .upsert_with_distance_metric(namespace, docs, distance_metric)
+            .await;
         self.metrics.dec_tpuf_inflight();
         if let Ok(outcome) = &result {
             if let Some(billing) = outcome.billing.as_ref() {

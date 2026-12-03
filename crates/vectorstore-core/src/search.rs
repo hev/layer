@@ -28,9 +28,12 @@ fn search_coverage(feature: crate::capabilities::WireFeature) -> crate::capabili
                     "Count and Count(id), optionally grouped by scalar attributes; no other aggregates or array grouping.",
                 ),
                 NamespaceCrud => Coverage::approximate("Namespace listing, metadata reads, and delete; schema changes are unavailable."),
+                AdvancedFilters => Coverage::approximate(
+                    "Scalar Glob and NotGlob with * and ? wildcards; other advanced filters are unavailable.",
+                ),
                 Fuzzy => Coverage::approximate("Auto fuzziness is clamped to exact-only; explicit numeric fuzziness is forwarded."),
                 DistanceMetric => Coverage::approximate(
-                    "Single-vector L2; multivector cosine; no per-namespace metric selection.",
+                    "Cosine or squared Euclidean fixed at namespace creation; multivector requires cosine.",
                 ),
                 PatchRows => {
                     Coverage::approximate("Read/merge/upsert; not an atomic upstream patch.")
@@ -65,6 +68,7 @@ use futures::{stream, StreamExt, TryStreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::capabilities::{unsupported_by_store, StoreRejection, WireFeature};
 use crate::models::{
     DocumentPage, DocumentResponse, FieldValueResult, IncludeAttributes, QueryResult,
 };
@@ -124,23 +128,12 @@ impl TurbopufferClient for MockSearchClient {
 
     async fn passthrough(
         &self,
-        _method: &str,
-        _path: &str,
+        method: &str,
+        path: &str,
         _query: Option<&str>,
-        _body: Option<Value>,
+        body: Option<Value>,
     ) -> Result<TurbopufferPassthroughResponse, TurbopufferError> {
-        let rejection = self
-            .capabilities()
-            .require(crate::capabilities::WireFeature::Passthrough)
-            .expect_err("search passthrough must be declared unsupported");
-        Ok(TurbopufferPassthroughResponse {
-            status: 422,
-            content_type: Some("application/json".to_string()),
-            body: serde_json::to_vec(
-                &json!({"error": "UnsupportedByStore", "message": rejection.to_string()}),
-            )
-            .expect("error serializes"),
-        })
+        Ok(reject_wire_operation(method, path, body.as_ref()))
     }
 
     async fn delete_namespace(
@@ -475,45 +468,26 @@ impl TurbopufferClient for HttpSearchClient {
         query: Option<&str>,
         body: Option<Value>,
     ) -> Result<TurbopufferPassthroughResponse, TurbopufferError> {
-        // The SDK's stainless_overload parameter is a client-side hint.
-        // Search receives only the translated legs, never the wire query string.
-        if let Some(body) = body.filter(|body| {
-            body.get("queries").is_some()
-                || body.get("aggregate_by").is_some()
-                || metadata_order(&body["rank_by"]).is_some()
-        }) {
-            if let Some(namespace) = path
-                .strip_prefix("/v2/namespaces/")
-                .and_then(|tail| tail.strip_suffix("/query"))
-                .filter(|name| method == "POST" && !name.is_empty() && !name.contains('/'))
-            {
-                let namespace = percent_encoding::percent_decode_str(namespace).decode_utf8_lossy();
-                let response = self.wire_query(&namespace, &body).await;
-                return match response {
-                    Ok(body) => Ok(TurbopufferPassthroughResponse {
-                        status: 200,
-                        content_type: Some("application/json".to_owned()),
-                        body: serde_json::to_vec(&body).expect("JSON value serializes"),
-                    }),
-                    Err(TurbopufferError::Other(message))
-                        if message.starts_with("UnsupportedByStore:") =>
-                    {
-                        Ok(TurbopufferPassthroughResponse {
-                            status: 422,
-                            content_type: Some("application/json".to_owned()),
-                            body: serde_json::to_vec(&json!({
-                                "error": "UnsupportedByStore",
-                                "store": "search",
-                                "route": path,
-                                "message": message,
-                            }))
-                            .expect("JSON value serializes"),
-                        })
-                    }
-                    Err(TurbopufferError::Response(response)) => Ok(response),
-                    Err(error) => Err(error),
-                };
-            }
+        // Translate the request body. SDK hints in the query string stay at the gateway.
+        if let (Some(namespace), Some(body)) =
+            (wire_namespace(method, path, "/query"), body.as_ref())
+        {
+            let namespace = percent_encoding::percent_decode_str(namespace).decode_utf8_lossy();
+            return match self.wire_query(&namespace, body).await {
+                Ok(body) => Ok(json_wire_response(200, body)),
+                Err(TurbopufferError::Other(message))
+                    if message.starts_with("UnsupportedByStore:") =>
+                {
+                    let rejection = StoreRejection::parse(&message);
+                    Ok(wire_rejection(
+                        path,
+                        rejection.as_ref().map_or("filters", |error| error.feature),
+                        &message,
+                    ))
+                }
+                Err(TurbopufferError::Response(response)) => Ok(response),
+                Err(error) => Err(error),
+            };
         }
         if method == "GET" {
             let response = match path {
@@ -547,18 +521,7 @@ impl TurbopufferClient for HttpSearchClient {
                 };
             }
         }
-        let rejection = self
-            .capabilities()
-            .require(crate::capabilities::WireFeature::Passthrough)
-            .expect_err("search passthrough must be declared unsupported");
-        Ok(TurbopufferPassthroughResponse {
-            status: 422,
-            content_type: Some("application/json".to_string()),
-            body: serde_json::to_vec(
-                &json!({"error": "UnsupportedByStore", "message": rejection.to_string()}),
-            )
-            .expect("error serializes"),
-        })
+        Ok(reject_wire_operation(method, path, body.as_ref()))
     }
 
     async fn delete_namespace(
@@ -592,6 +555,17 @@ impl TurbopufferClient for HttpSearchClient {
         namespace: &str,
         docs: &[UpsertDoc],
     ) -> Result<TurbopufferWriteOutcome, TurbopufferError> {
+        self.upsert_with_distance_metric(namespace, docs, None)
+            .await
+    }
+
+    async fn upsert_with_distance_metric(
+        &self,
+        namespace: &str,
+        docs: &[UpsertDoc],
+        distance_metric: Option<&Value>,
+    ) -> Result<TurbopufferWriteOutcome, TurbopufferError> {
+        let distance_metric = distance_metric.map(engine_distance_metric).transpose()?;
         self.capabilities()
             .require(crate::capabilities::WireFeature::UpsertRows)?;
         let rows = docs
@@ -649,8 +623,12 @@ impl TurbopufferClient for HttpSearchClient {
                 Ok(Value::Object(row))
             })
             .collect::<Result<Vec<_>, TurbopufferError>>()?;
+        let mut request = json!({ "rows": rows });
+        if let Some(metric) = distance_metric {
+            request["distance_metric"] = json!(metric);
+        }
         let body = self
-            .post_json(&format!("/ns/{namespace}/upsert"), &json!({ "rows": rows }))
+            .post_json(&format!("/ns/{namespace}/upsert"), &request)
             .await?;
         Ok(TurbopufferWriteOutcome {
             billing: billing_from_body(&body),
@@ -846,7 +824,12 @@ impl TurbopufferClient for HttpSearchClient {
             .as_array()
             .ok_or_else(|| TurbopufferError::Other("rank_by must be an array".to_string()))?;
         match (rank.get(1).and_then(Value::as_str), rank.get(2)) {
-            (Some(op), Some(Value::Array(vector_or_vectors))) if op.eq_ignore_ascii_case("ANN") => {
+            (Some(op), Some(Value::Array(vector_or_vectors)))
+                if op.eq_ignore_ascii_case("ANN") || op.eq_ignore_ascii_case("kNN") =>
+            {
+                if op.eq_ignore_ascii_case("kNN") {
+                    body.insert("exact".to_owned(), Value::Bool(true));
+                }
                 if vector_or_vectors
                     .first()
                     .is_some_and(|value| value.is_array())
@@ -899,7 +882,15 @@ impl TurbopufferClient for HttpSearchClient {
                     body.insert("fuzzy".to_string(), json!({ "max_edit_distance": fuzzy }));
                 }
             }
-            _ => return Err(Self::unsupported("ranked_query rank_by shape")),
+            (Some("SparseKNN"), _) => {
+                return Err(search_query_unsupported(WireFeature::Sparse.id(), None))
+            }
+            _ => {
+                return Err(search_query_unsupported(
+                    "rank_by",
+                    Some("unsupported rank expression"),
+                ))
+            }
         }
         let body = self
             .post_json(&format!("/ns/{namespace}/query"), &Value::Object(body))
@@ -1148,6 +1139,74 @@ async fn raw_response(
     })
 }
 
+fn wire_namespace<'a>(method: &str, path: &'a str, suffix: &str) -> Option<&'a str> {
+    path.strip_prefix("/v2/namespaces/")
+        .and_then(|tail| tail.strip_suffix(suffix))
+        .filter(|name| method == "POST" && !name.is_empty() && !name.contains('/'))
+}
+
+fn json_wire_response(status: u16, body: Value) -> TurbopufferPassthroughResponse {
+    TurbopufferPassthroughResponse {
+        status,
+        content_type: Some("application/json".to_owned()),
+        body: serde_json::to_vec(&body).expect("JSON value serializes"),
+    }
+}
+
+fn wire_rejection(path: &str, feature: &str, message: &str) -> TurbopufferPassthroughResponse {
+    json_wire_response(
+        422,
+        json!({
+            "error": "UnsupportedByStore",
+            "store": SEARCH_CAPABILITIES.kind,
+            "route": path,
+            "feature": feature,
+            "message": message,
+        }),
+    )
+}
+
+fn reject_wire_operation(
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> TurbopufferPassthroughResponse {
+    let feature = if wire_namespace(method, path, "").is_some() {
+        body.and_then(|body| {
+            [
+                "upsert_condition",
+                "patch_condition",
+                "delete_condition",
+                "patch_by_filter",
+            ]
+            .into_iter()
+            .find(|key| body.get(*key).is_some())
+        })
+        .map_or("passthrough", |key| {
+            WireFeature::for_wire_key(key).map_or(key, WireFeature::id)
+        })
+    } else {
+        "passthrough"
+    };
+    let message = unsupported_by_store(SEARCH_CAPABILITIES.kind, feature, None).to_string();
+    wire_rejection(path, feature, StoreRejection::canonical_message(&message))
+}
+
+fn search_query_unsupported(feature: &str, detail: Option<&str>) -> TurbopufferError {
+    unsupported_by_store(SEARCH_CAPABILITIES.kind, feature, detail)
+}
+
+fn engine_distance_metric(value: &Value) -> Result<&'static str, TurbopufferError> {
+    match value.as_str() {
+        Some("cosine_distance") => Ok("cosine"),
+        Some("euclidean_squared") => Ok("l2"),
+        _ => Err(search_query_unsupported(
+            WireFeature::DistanceMetric.id(),
+            None,
+        )),
+    }
+}
+
 fn invalid_query(message: &str) -> TurbopufferError {
     TurbopufferError::from_status(
         reqwest::StatusCode::BAD_REQUEST,
@@ -1159,6 +1218,12 @@ fn query_limit(body: &Value, default: u32) -> Result<u32, TurbopufferError> {
     body.get("top_k")
         .or_else(|| body.get("limit"))
         .map_or(Ok(default), |value| {
+            if value.is_object() {
+                return Err(search_query_unsupported(
+                    "limit",
+                    Some("per-attribute limits are unavailable"),
+                ));
+            }
             value
                 .as_u64()
                 .and_then(|value| u32::try_from(value).ok())
@@ -1210,37 +1275,73 @@ impl HttpSearchClient {
         if body.get("aggregate_by").is_some() {
             return self.aggregate(namespace, body).await;
         }
-        if let Some((field, descending)) = metadata_order(&body["rank_by"]) {
-            validate_query_keys(
-                body,
-                &[
-                    "rank_by",
-                    "top_k",
-                    "limit",
-                    "filters",
-                    "include_attributes",
-                    "consistency",
-                ],
-            )?;
-            let projection = query_projection(body)?;
-            let rows = self
-                .order_rows(
-                    namespace,
-                    field,
-                    descending,
-                    query_limit(body, 100)?,
-                    wire_filters(body),
-                    projection.as_ref(),
-                )
-                .await?;
-            let rows: Vec<_> = rows.into_iter().map(wire_row).collect();
-            return Ok(json!({"rows": rows, "billing": {}}));
+        if let Some(legs) = body.get("queries") {
+            let legs = legs
+                .as_array()
+                .ok_or_else(|| invalid_query("queries must be an array"))?;
+            return self
+                .execute_multi_query(namespace, legs, body.get("rerank_by"), Some(body))
+                .await;
         }
-        let legs = body["queries"]
-            .as_array()
-            .ok_or_else(|| invalid_query("queries must be an array"))?;
-        self.execute_multi_query(namespace, legs, body.get("rerank_by"), Some(body))
-            .await
+        validate_query_keys(
+            body,
+            &[
+                "rank_by",
+                "top_k",
+                "limit",
+                "filters",
+                "include_attributes",
+                "exclude_attributes",
+                "consistency",
+                "distance_metric",
+            ],
+        )?;
+        let rank = body
+            .get("rank_by")
+            .ok_or_else(|| invalid_query("rank_by is required"))?;
+        let limit = query_limit(body, 100)?;
+        let projection = query_projection(body)?;
+        let exclude: Vec<String> = body
+            .get("exclude_attributes")
+            .map(|value| {
+                serde_json::from_value(value.clone())
+                    .map_err(|_| invalid_query("invalid exclude_attributes"))
+            })
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(metric) = body.get("distance_metric") {
+            let metric = engine_distance_metric(metric)?;
+            if self.namespace_info(namespace).await?["distance_metric"] != metric {
+                return Err(search_query_unsupported(
+                    WireFeature::DistanceMetric.id(),
+                    Some("the query metric must match the namespace metric"),
+                ));
+            }
+        }
+        let outcome = self
+            .ranked_query(
+                namespace,
+                rank,
+                limit,
+                wire_filters(body),
+                projection.as_ref(),
+            )
+            .await?;
+        let rows: Vec<_> = outcome
+            .rows
+            .into_iter()
+            .map(|mut row| {
+                for field in &exclude {
+                    row.attributes.remove(field);
+                }
+                wire_row(row)
+            })
+            .collect();
+        let mut response = json!({"rows": rows});
+        if let Some(billing) = outcome.billing {
+            response["billing"] = billing;
+        }
+        Ok(response)
     }
 
     /// Search lists by ingestion time. Read every filtered page to find the
@@ -1515,7 +1616,10 @@ fn validate_query_keys(body: &Value, allowed: &[&str]) -> Result<(), Turbopuffer
         .flat_map(|fields| fields.keys())
     {
         if !allowed.contains(&key.as_str()) {
-            return Err(HttpSearchClient::unsupported(key));
+            let feature = WireFeature::for_wire_key(key)
+                .map(WireFeature::id)
+                .unwrap_or(key.as_str());
+            return Err(search_query_unsupported(feature, Some(key)));
         }
     }
     Ok(())
@@ -1786,20 +1890,47 @@ pub(crate) fn turbolisp_to_sql(filter: &Value) -> Result<String, TurbopufferErro
                 .collect::<Result<Vec<_>, TurbopufferError>>()?;
             Ok(format!("({})", parts.join(" OR ")))
         }
+        "Glob" | "NotGlob" => glob_filter(&field, op, rhs),
         other => {
-            use crate::capabilities::WireFeature;
             let feature = match other {
                 "NotIn" | "notIn" | "Not" | "not" => WireFeature::NotFilters,
                 "Regex" | "regex" => WireFeature::RegexFilters,
                 _ => WireFeature::AdvancedFilters,
             };
-            SEARCH_CAPABILITIES
-                .require(feature)
-                .map_err(|error| TurbopufferError::Other(format!("{error}: filter op {other}")))?;
-            Err(TurbopufferError::Other(format!(
-                "declared filter op {other} has no SQL translation"
-            )))
+            Err(search_query_unsupported(feature.id(), Some(other)))
         }
+    }
+}
+
+// The engine accepts a SQL regex predicate. Translate the scalar wildcard
+// subset and reject glob features whose semantics we cannot preserve.
+fn glob_filter(field: &str, op: &str, rhs: &Value) -> Result<String, TurbopufferError> {
+    let unsupported = || search_query_unsupported(WireFeature::AdvancedFilters.id(), Some(op));
+    let glob = rhs.as_str().ok_or_else(unsupported)?;
+    let mut pattern = String::from("(?s)^");
+    let mut chars = glob.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '*' => {
+                while chars.next_if_eq(&'*').is_some() {}
+                pattern.push_str(".*");
+            }
+            '?' => pattern.push('.'),
+            '[' | ']' | '{' | '}' | '\\' => return Err(unsupported()),
+            '.' | '(' | ')' | '^' | '$' | '+' | '|' => {
+                pattern.push('\\');
+                pattern.push(ch);
+            }
+            _ => pattern.push(ch),
+        }
+    }
+    pattern.push('$');
+    let pattern = sql_literal(&Value::String(pattern))?;
+    let predicate = format!("regexp_like({field}, {pattern})");
+    if op == "NotGlob" {
+        Ok(format!("NOT coalesce({predicate}, false)"))
+    } else {
+        Ok(predicate)
     }
 }
 
@@ -1974,6 +2105,30 @@ mod tests {
             turbolisp_to_sql(&json!(["route", "ContainsAny", ["ORAL", "INTRAVENOUS"]])).unwrap(),
             "(array_has(route, 'ORAL') OR array_has(route, 'INTRAVENOUS'))"
         );
+    }
+
+    #[test]
+    fn translates_scalar_globs_inside_boolean_filters() {
+        let sql = turbolisp_to_sql(&json!([
+            "And",
+            [
+                ["filename", "NotGlob", "/vendor/**"],
+                [
+                    "Or",
+                    [
+                        ["filename", "Glob", "**.tsx"],
+                        ["filename", "Glob", "bob's_?.js"]
+                    ]
+                ]
+            ]
+        ]))
+        .unwrap();
+        assert_eq!(
+            sql,
+            r"(NOT coalesce(regexp_like(filename, '(?s)^/vendor/.*$'), false) AND (regexp_like(filename, '(?s)^.*\.tsx$') OR regexp_like(filename, '(?s)^bob''s_.\.js$')))"
+        );
+        let error = turbolisp_to_sql(&json!(["filename", "Glob", "[ab].txt"])).unwrap_err();
+        assert!(error.to_string().contains("advanced_filters"));
     }
 
     #[test]

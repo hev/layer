@@ -510,7 +510,13 @@ pub(crate) async fn run_query_leg(
                     if AppError::is_store_support_error(&e) {
                         return Err(AppError::from_store_support_error(
                             e,
-                            Some("search".to_string()),
+                            Some(
+                                state
+                                    .turbopuffer()
+                                    .capabilities_for_namespace(namespace)
+                                    .kind
+                                    .to_owned(),
+                            ),
                             Some("queryNamespace".to_string()),
                         ));
                     }
@@ -534,7 +540,13 @@ pub(crate) async fn run_query_leg(
             if AppError::is_store_support_error(&e) {
                 return Err(AppError::from_store_support_error(
                     e,
-                    Some("search".to_string()),
+                    Some(
+                        state
+                            .turbopuffer()
+                            .capabilities_for_namespace(namespace)
+                            .kind
+                            .to_owned(),
+                    ),
                     Some("queryNamespace".to_string()),
                 ));
             }
