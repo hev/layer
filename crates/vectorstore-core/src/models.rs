@@ -29,7 +29,7 @@ pub struct DocumentResponse {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueryResult {
     pub id: String,
-    /// True when the store returned `id` as an unsigned integer. The gateway
+    /// True when the store returned `id` as an integer. The gateway
     /// keys rows by string internally and writes the integer back out, so a
     /// Turbopuffer client sees the id type it wrote.
     #[serde(skip)]
@@ -45,6 +45,9 @@ impl QueryResult {
     pub fn wire_id(&self) -> Value {
         if self.numeric_id {
             if let Ok(id) = self.id.parse::<u64>() {
+                return Value::from(id);
+            }
+            if let Ok(id) = self.id.parse::<i64>() {
                 return Value::from(id);
             }
         }

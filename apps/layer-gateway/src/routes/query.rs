@@ -194,11 +194,9 @@ pub(crate) async fn query_ungrouped(
     merge_embedding_performance(response, &embed.performance).await
 }
 
-/// A query on a native-wire store (Postgres) that the gateway does not
-/// expand. The body reaches the adapter raw, except that a single ANN `rank_by`
-/// over `["Embed", text]` is resolved to a vector first (RFC 0118, read side
-/// (a)); the store then serves it as the dense query it already supports.
-/// Multi-query bodies stay raw and get the adapter's `multi_query` 422.
+/// Forward a query to a native-wire store. Resolve a single ANN `rank_by`
+/// over `["Embed", text]` before forwarding and leave multi-query bodies to
+/// the adapter. Consume the SDK's multi-query overload marker here.
 pub(crate) async fn native_wire_query(
     state: Arc<AppState>,
     namespace: &str,
@@ -217,8 +215,21 @@ pub(crate) async fn native_wire_query(
         .await?;
         performance = embed.performance;
     }
-    let response =
-        crate::routes::turbopuffer::passthrough(state, "POST", path, query, Some(body)).await?;
+    let query = query.map(|query| {
+        query
+            .split('&')
+            .filter(|param| *param != "stainless_overload=multiQuery")
+            .collect::<Vec<_>>()
+            .join("&")
+    });
+    let response = crate::routes::turbopuffer::passthrough(
+        state,
+        "POST",
+        path,
+        query.as_deref().filter(|query| !query.is_empty()),
+        Some(body),
+    )
+    .await?;
     merge_embedding_performance(response, &performance).await
 }
 
