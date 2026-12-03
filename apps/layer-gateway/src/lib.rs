@@ -171,6 +171,11 @@ pub struct AppState {
     /// for each namespace. A reconnect increments the generation, so the next
     /// cache miss per namespace schedules one warm.
     pub reactive_warm_generations: Arc<DashMap<String, u64>>,
+    /// Gateway-tracked cache temperature per namespace, set by
+    /// `hint_cache_warm` / `_debug/warm_cache` (`true`) and cleared to cold by
+    /// `_debug/purge_cache` (`false`). Used to report `performance` on query
+    /// responses when the store does not.
+    pub cache_debug_state: Arc<DashMap<String, bool>>,
     /// Per-namespace facet fields to histogram into a snapshot when the
     /// watermark advances. Replaced atomically after successful Index CR
     /// refreshes.
@@ -1114,6 +1119,14 @@ pub fn build_router_with_mcp(state: Arc<AppState>, mcp: Option<Arc<mcp::McpRegis
         .route(
             "/v1/namespaces/{namespace}/hint_cache_warm",
             get(routes::scans::hint_cache_warm),
+        )
+        .route(
+            "/v1/namespaces/{namespace}/_debug/warm_cache",
+            get(routes::scans::debug_warm_cache),
+        )
+        .route(
+            "/v1/namespaces/{namespace}/_debug/purge_cache",
+            get(routes::scans::debug_purge_cache),
         )
         .route(
             "/v1/namespaces/{namespace}/blobs",

@@ -350,6 +350,7 @@ pub(crate) fn purge_in_memory_namespace_state(state: &AppState, namespace: &str)
 
     state.consistency.forget_namespace(namespace);
     state.cache_warmed_through.remove(namespace);
+    state.cache_debug_state.remove(namespace);
     state.cache_namespaces.remove(namespace);
     state.warm_inflight.remove(namespace);
     state.reactive_warm_generations.remove(namespace);

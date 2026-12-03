@@ -231,6 +231,10 @@ pub struct QueryRequest {
     /// queries that need cache/history/consistency behavior.
     #[serde(default)]
     pub rank_by: Option<Value>,
+    /// Turbopuffer-compatible `disable_cache`. Parsed so it is not silently
+    /// dropped; the gateway reports the query as cold in `performance`.
+    #[serde(default)]
+    pub disable_cache: Option<bool>,
 }
 
 /// Opaque cursor for paginating ranked (vector ANN) queries. Encoded as

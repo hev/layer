@@ -80,7 +80,75 @@ pub async fn query(
     Path(namespace): Path<String>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-    Json(mut body): Json<Value>,
+    Json(body): Json<Value>,
+) -> Result<Response, AppError> {
+    let started = std::time::Instant::now();
+    let disable_cache = body.get("disable_cache").and_then(Value::as_bool) == Some(true);
+    let response =
+        query_dispatch(Arc::clone(&state), namespace.clone(), uri, headers, body).await?;
+    ensure_performance(&state, &namespace, disable_cache, started, response).await
+}
+
+/// Make sure a successful JSON query response carries `performance` with
+/// `server_total_ms`, `cache_hit_ratio` and `cache_temperature`, keeping any
+/// values the store already supplied.
+async fn ensure_performance(
+    state: &AppState,
+    namespace: &str,
+    disable_cache: bool,
+    started: std::time::Instant,
+    response: Response,
+) -> Result<Response, AppError> {
+    if !response.status().is_success() {
+        return Ok(response);
+    }
+    let tracked = state.cache_debug_state.get(namespace).map(|s| *s);
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, usize::MAX)
+        .await
+        .map_err(|error| AppError::Upstream(format!("read query response body: {error}")))?;
+    let Ok(mut value) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(Response::from_parts(parts, Body::from(bytes)));
+    };
+    let Some(object) = value.as_object_mut() else {
+        return Ok(Response::from_parts(parts, Body::from(bytes)));
+    };
+    let performance = object.entry("performance").or_insert_with(|| json!({}));
+    if !performance.is_object() {
+        return Ok(Response::from_parts(parts, Body::from(bytes)));
+    }
+    let performance = performance.as_object_mut().expect("checked object");
+    if !performance.contains_key("server_total_ms") {
+        performance.insert(
+            "server_total_ms".into(),
+            json!(started.elapsed().as_millis() as u64),
+        );
+    }
+    let hot = if disable_cache { Some(false) } else { tracked };
+    if let Some(hot) = hot {
+        if !performance.contains_key("cache_hit_ratio") {
+            performance.insert("cache_hit_ratio".into(), json!(if hot { 1.0 } else { 0.0 }));
+        }
+        if !performance.contains_key("cache_temperature") {
+            performance.insert(
+                "cache_temperature".into(),
+                json!(if hot { "hot" } else { "cold" }),
+            );
+        }
+    }
+    let encoded = serde_json::to_vec(&value)
+        .map_err(|error| AppError::Upstream(format!("encode query response: {error}")))?;
+    let mut parts = parts;
+    parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+    Ok(Response::from_parts(parts, Body::from(encoded)))
+}
+
+async fn query_dispatch(
+    state: Arc<AppState>,
+    namespace: String,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    mut body: Value,
 ) -> Result<Response, AppError> {
     crate::routes::latest_relation::reject_nested(&body)?;
     if body.get("latest_by").is_some() {

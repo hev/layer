@@ -432,6 +432,7 @@ pub(crate) async fn run_semantic(
     let fetch_top_k = page_end.saturating_add(1).min(10_000);
     let canonical_vector = target == "vector";
     let query = QueryRequest {
+        disable_cache: None,
         vector: canonical_vector.then_some(vector.clone()),
         nearest_to_id: None,
         top_k: fetch_top_k,

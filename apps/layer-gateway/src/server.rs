@@ -374,6 +374,7 @@ pub async fn run_with_options(options: ServerOptions) {
         cache_namespaces: Arc::new(DashMap::new()),
         warm_inflight: Arc::new(DashMap::new()),
         reactive_warm_generations: Arc::new(DashMap::new()),
+        cache_debug_state: Arc::new(DashMap::new()),
         facet_fields: Arc::new(RwLock::new(facet_fields)),
         field_stats_policy: Arc::new(RwLock::new(HashMap::new())),
         field_stats_coverage: Arc::new(DashMap::new()),

@@ -2143,6 +2143,49 @@ pub async fn hint_cache_warm(
     OriginalUri(uri): OriginalUri,
     Query(options): Query<WarmCacheOptions>,
 ) -> Result<Response, AppError> {
+    let response = hint_cache_warm_inner(&state, &namespace, uri, options).await?;
+    if response.status().is_success() {
+        state.cache_debug_state.insert(namespace, true);
+    }
+    Ok(response)
+}
+
+/// GET /v1/namespaces/{namespace}/_debug/warm_cache
+///
+/// `tpufbench` spelling of the cache warm hint. Forwards the canonical
+/// `hint_cache_warm` to the store and marks the namespace warm.
+pub async fn debug_warm_cache(
+    State(state): State<Arc<AppState>>,
+    Path(namespace): Path<String>,
+) -> Result<Response, AppError> {
+    state
+        .turbopuffer()
+        .hint_cache_warm(&namespace)
+        .await
+        .map_err(|e| AppError::Upstream(format!("Turbopuffer warm cache failed: {}", e)))?;
+    state.cache_debug_state.insert(namespace, true);
+    Ok(Json(serde_json::json!({"status": "OK"})).into_response())
+}
+
+/// GET /v1/namespaces/{namespace}/_debug/purge_cache
+///
+/// Clears the gateway-tracked warm state so later queries report cold.
+pub async fn debug_purge_cache(
+    State(state): State<Arc<AppState>>,
+    Path(namespace): Path<String>,
+) -> Result<Response, AppError> {
+    state.cache_debug_state.insert(namespace, false);
+    Ok(Json(serde_json::json!({"status": "OK"})).into_response())
+}
+
+async fn hint_cache_warm_inner(
+    state: &Arc<AppState>,
+    namespace: &str,
+    uri: axum::http::Uri,
+    options: WarmCacheOptions,
+) -> Result<Response, AppError> {
+    let state = Arc::clone(state);
+    let namespace = namespace.to_string();
     if !has_warm_options(uri.query()) {
         return crate::routes::turbopuffer::passthrough(
             state,
