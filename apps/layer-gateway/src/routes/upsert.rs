@@ -520,6 +520,18 @@ pub(crate) async fn write_namespace(
                 embed.generated_chunk_attributes || staged_rows,
             )?
         };
+        // Search fixes the ID type on the first write. Wait for its
+        // acknowledgement before mirroring upserts into the string-keyed cache
+        // so a rejected number/string mismatch cannot overwrite a cached row.
+        let search_upsert = !plan.upserts.is_empty()
+            && state
+                .turbopuffer()
+                .capabilities_for_namespace(&namespace)
+                .kind
+                == "search";
+        if search_upsert {
+            reject_search_placeholder_for_indexed_fields(&body, &plan)?;
+        }
         if !plan.is_managed() {
             let response = crate::routes::turbopuffer::passthrough(
                 Arc::clone(&state),
@@ -560,15 +572,6 @@ pub(crate) async fn write_namespace(
         #[cfg(feature = "pro")]
         let mut field_stats_filter_removed = 0u64;
 
-        // Search fixes the ID type on the first write. Wait for its
-        // acknowledgement before mirroring upserts into the string-keyed cache
-        // so a rejected number/string mismatch cannot overwrite a cached row.
-        let search_upsert = !plan.upserts.is_empty()
-            && state
-                .turbopuffer()
-                .capabilities_for_namespace(&namespace)
-                .kind
-                == "search";
         if plan.response_driven() {
             force_return_affected_ids(&mut body);
         } else if !search_upsert {
@@ -792,6 +795,58 @@ pub(crate) async fn write_namespace(
     {
         work.await
     }
+}
+
+// The Search placeholder vector represents an attribute-only row. Preserve
+// the rejection for rows that ask Search to index some other column.
+fn reject_search_placeholder_for_indexed_fields(
+    body: &Value,
+    plan: &NativeWritePlan,
+) -> Result<(), AppError> {
+    use vectorstore_core::capabilities::WireFeature;
+
+    let Some(schema) = body["schema"].as_object() else {
+        return Ok(());
+    };
+    for row in plan.upserts.iter().filter(|row| {
+        row.vector.is_none()
+            && row.vectors.is_none()
+            && row.attributes.get("text").and_then(Value::as_str).is_none()
+    }) {
+        for (field, config) in schema {
+            if !row.attributes.contains_key(field) {
+                continue;
+            }
+            let enabled = |key| {
+                config
+                    .get(key)
+                    .is_some_and(|value| value == true || value.is_object())
+            };
+            let vector_type = config
+                .as_str()
+                .or_else(|| config["type"].as_str())
+                .and_then(|kind| kind.strip_prefix('[')?.rsplit_once(']'))
+                .is_some_and(|(dimensions, kind)| {
+                    !dimensions.is_empty() && matches!(kind, "f16" | "f32")
+                });
+            let feature = if enabled("ann") || vector_type {
+                Some(WireFeature::MultipleFields)
+            } else if enabled("full_text_search") || enabled("fuzzy") || enabled("glob") {
+                Some(WireFeature::Fts)
+            } else {
+                None
+            };
+            if let Some(feature) = feature {
+                return Err(AppError::unsupported_feature(
+                    "search",
+                    Some("writeNamespace".into()),
+                    feature.id(),
+                    format!("Search cannot index the attribute {field:?}"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn object_schema_attributes(body: &Value) -> Vec<String> {

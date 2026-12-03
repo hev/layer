@@ -600,6 +600,10 @@ mod tests {
             .capabilities()
             .require(WireFeature::MultiQuery)
             .is_ok());
+        assert_eq!(
+            search.capabilities().get(WireFeature::Aggregate).support,
+            Support::Approximate
+        );
         let response = search
             .passthrough("GET", "/v1/namespaces/unused/schema", None, None)
             .await

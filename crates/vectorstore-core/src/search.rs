@@ -22,7 +22,10 @@ fn search_coverage(feature: crate::capabilities::WireFeature) -> crate::capabili
                 | DeleteByFilter | ImportArrow | Warm | NearestToId | Temporal | LegBreakdown
                 | Collapse | Auto | Threads | MultiQuery => Coverage::supported(),
                 UpsertRows | UpsertColumns => Coverage::approximate(
-                    "Requires vector, vectors, or text; reserved attributes are omitted.",
+                    "Rows without vectors use a one-dimensional placeholder; reserved attributes are omitted.",
+                ),
+                Aggregate => Coverage::approximate(
+                    "Count and Count(id), optionally grouped by scalar attributes; no other aggregates or array grouping.",
                 ),
                 NamespaceCrud => Coverage::approximate("Namespace listing, metadata reads, and delete; schema changes are unavailable."),
                 Fuzzy => Coverage::approximate("Auto fuzziness is clamped to exact-only; explicit numeric fuzziness is forwarded."),
@@ -53,6 +56,7 @@ fn search_coverage(feature: crate::capabilities::WireFeature) -> crate::capabili
             }
 }
 
+use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
@@ -473,27 +477,39 @@ impl TurbopufferClient for HttpSearchClient {
     ) -> Result<TurbopufferPassthroughResponse, TurbopufferError> {
         // The SDK's stainless_overload parameter is a client-side hint.
         // Search receives only the translated legs, never the wire query string.
-        if let Some(body) = body.filter(|body| body.get("queries").is_some()) {
+        if let Some(body) = body.filter(|body| {
+            body.get("queries").is_some()
+                || body.get("aggregate_by").is_some()
+                || metadata_order(&body["rank_by"]).is_some()
+        }) {
             if let Some(namespace) = path
                 .strip_prefix("/v2/namespaces/")
                 .and_then(|tail| tail.strip_suffix("/query"))
                 .filter(|name| method == "POST" && !name.is_empty() && !name.contains('/'))
             {
                 let namespace = percent_encoding::percent_decode_str(namespace).decode_utf8_lossy();
-                let response = async {
-                    let legs = body["queries"]
-                        .as_array()
-                        .ok_or_else(|| invalid_multi_query("queries must be an array"))?;
-                    self.execute_multi_query(&namespace, legs, body.get("rerank_by"), Some(&body))
-                        .await
-                }
-                .await;
+                let response = self.wire_query(&namespace, &body).await;
                 return match response {
                     Ok(body) => Ok(TurbopufferPassthroughResponse {
                         status: 200,
                         content_type: Some("application/json".to_owned()),
                         body: serde_json::to_vec(&body).expect("JSON value serializes"),
                     }),
+                    Err(TurbopufferError::Other(message))
+                        if message.starts_with("UnsupportedByStore:") =>
+                    {
+                        Ok(TurbopufferPassthroughResponse {
+                            status: 422,
+                            content_type: Some("application/json".to_owned()),
+                            body: serde_json::to_vec(&json!({
+                                "error": "UnsupportedByStore",
+                                "store": "search",
+                                "route": path,
+                                "message": message,
+                            }))
+                            .expect("JSON value serializes"),
+                        })
+                    }
                     Err(TurbopufferError::Response(response)) => Ok(response),
                     Err(error) => Err(error),
                 };
@@ -586,24 +602,19 @@ impl TurbopufferClient for HttpSearchClient {
                     .get("text")
                     .and_then(Value::as_str)
                     .map(ToOwned::to_owned);
-                let vector = doc
-                    .vector
-                    .clone()
-                    .or_else(|| text.as_ref().map(|_| vec![0.0]));
-                if vector.is_none() && doc.vectors.is_none() {
-                    return Err(TurbopufferError::Other(
-                        "UnsupportedByStore: search upsert requires vector, vectors, or text attribute".to_string(),
-                    ));
-                }
-                let vector = vector
-                    .or_else(|| doc.vectors.as_ref().and_then(|vectors| vectors.first().cloned()));
+                let vector = doc.vector.clone().or_else(|| match &doc.vectors {
+                    Some(vectors) if text.is_none() => vectors.first().cloned(),
+                    _ => Some(vec![0.0]),
+                });
                 let mut row = serde_json::Map::new();
                 let id = match doc.attributes.get(WIRE_ID_ATTR) {
                     Some(id) if id.is_u64() => id.clone(),
-                    Some(_) => return Err(TurbopufferError::from_status(
-                        reqwest::StatusCode::BAD_REQUEST,
-                        r#"{"error":"Search numeric IDs must be unsigned 64-bit integers"}"#,
-                    )),
+                    Some(_) => {
+                        return Err(TurbopufferError::from_status(
+                            reqwest::StatusCode::BAD_REQUEST,
+                            r#"{"error":"Search numeric IDs must be unsigned 64-bit integers"}"#,
+                        ))
+                    }
                     None => Value::String(doc.id.clone()),
                 };
                 row.insert("id".to_string(), id);
@@ -805,6 +816,21 @@ impl TurbopufferClient for HttpSearchClient {
     ) -> Result<TurbopufferQueryOutcome, TurbopufferError> {
         if let Some(feature) = crate::capabilities::WireFeature::for_rank(rank_by) {
             self.capabilities().require(feature)?;
+        }
+        if let Some((field, descending)) = metadata_order(rank_by) {
+            return Ok(TurbopufferQueryOutcome {
+                rows: self
+                    .order_rows(
+                        namespace,
+                        field,
+                        descending,
+                        top_k,
+                        filters,
+                        include_attributes,
+                    )
+                    .await?,
+                billing: Some(json!({})),
+            });
         }
         let (filter, fuzzy) = filters
             .map(search_filter_and_fuzzy)
@@ -1122,14 +1148,14 @@ async fn raw_response(
     })
 }
 
-fn invalid_multi_query(message: &str) -> TurbopufferError {
+fn invalid_query(message: &str) -> TurbopufferError {
     TurbopufferError::from_status(
         reqwest::StatusCode::BAD_REQUEST,
         &json!({"error": message}).to_string(),
     )
 }
 
-fn multi_query_limit(body: &Value, default: u32) -> Result<u32, TurbopufferError> {
+fn query_limit(body: &Value, default: u32) -> Result<u32, TurbopufferError> {
     body.get("top_k")
         .or_else(|| body.get("limit"))
         .map_or(Ok(default), |value| {
@@ -1137,15 +1163,15 @@ fn multi_query_limit(body: &Value, default: u32) -> Result<u32, TurbopufferError
                 .as_u64()
                 .and_then(|value| u32::try_from(value).ok())
                 .filter(|value| *value > 0)
-                .ok_or_else(|| invalid_multi_query("top_k/limit must be a positive u32"))
+                .ok_or_else(|| invalid_query("top_k/limit must be a positive u32"))
         })
 }
 
-fn multi_query_projection(body: &Value) -> Result<Option<IncludeAttributes>, TurbopufferError> {
+fn query_projection(body: &Value) -> Result<Option<IncludeAttributes>, TurbopufferError> {
     body.get("include_attributes")
         .map(|value| {
             serde_json::from_value(value.clone())
-                .map_err(|_| invalid_multi_query("invalid include_attributes"))
+                .map_err(|_| invalid_query("invalid include_attributes"))
         })
         .transpose()
 }
@@ -1158,7 +1184,7 @@ struct RrfOptions {
 }
 
 fn parse_rrf(rerank_by: &Value, legs: usize) -> Result<(f64, Vec<f64>), TurbopufferError> {
-    let invalid = || invalid_multi_query("rerank_by must be RRF with valid options");
+    let invalid = || invalid_query("rerank_by must be RRF with valid options");
     let rank = rerank_by.as_array().ok_or_else(invalid)?;
     let options: RrfOptions = match rank.as_slice() {
         [op] if op == "RRF" => RrfOptions::default(),
@@ -1172,7 +1198,7 @@ fn parse_rrf(rerank_by: &Value, legs: usize) -> Result<(f64, Vec<f64>), Turbopuf
         || weights.iter().any(|weight| *weight < 0.0)
         || weights.iter().all(|weight| *weight == 0.0)
     {
-        return Err(invalid_multi_query(
+        return Err(invalid_query(
             "RRF requires one non-negative weight per leg and at least one positive weight",
         ));
     }
@@ -1180,6 +1206,230 @@ fn parse_rrf(rerank_by: &Value, legs: usize) -> Result<(f64, Vec<f64>), Turbopuf
 }
 
 impl HttpSearchClient {
+    async fn wire_query(&self, namespace: &str, body: &Value) -> Result<Value, TurbopufferError> {
+        if body.get("aggregate_by").is_some() {
+            return self.aggregate(namespace, body).await;
+        }
+        if let Some((field, descending)) = metadata_order(&body["rank_by"]) {
+            validate_query_keys(
+                body,
+                &[
+                    "rank_by",
+                    "top_k",
+                    "limit",
+                    "filters",
+                    "include_attributes",
+                    "consistency",
+                ],
+            )?;
+            let projection = query_projection(body)?;
+            let rows = self
+                .order_rows(
+                    namespace,
+                    field,
+                    descending,
+                    query_limit(body, 100)?,
+                    wire_filters(body),
+                    projection.as_ref(),
+                )
+                .await?;
+            let rows: Vec<_> = rows.into_iter().map(wire_row).collect();
+            return Ok(json!({"rows": rows, "billing": {}}));
+        }
+        let legs = body["queries"]
+            .as_array()
+            .ok_or_else(|| invalid_query("queries must be an array"))?;
+        self.execute_multi_query(namespace, legs, body.get("rerank_by"), Some(body))
+            .await
+    }
+
+    /// Search lists by ingestion time. Read every filtered page to find the
+    /// best rows, retaining at most one page plus the requested top-k.
+    async fn order_rows(
+        &self,
+        namespace: &str,
+        field: &str,
+        descending: bool,
+        top_k: u32,
+        filters: Option<&Value>,
+        include_attributes: Option<&IncludeAttributes>,
+    ) -> Result<Vec<QueryResult>, TurbopufferError> {
+        if matches!(field, "vector" | "vectors") {
+            return Err(invalid_query("cannot order by a vector attribute"));
+        }
+        let projection = include_attribute_fields(include_attributes);
+        let mut best = Vec::new();
+        self.visit_query_pages(namespace, filters, |rows| {
+            for row in rows {
+                let key = row.scalar_key(field)?;
+                let id = row.id.as_string();
+                let numeric_id = matches!(row.id, SearchId::U64(_));
+                best.push((
+                    key,
+                    QueryResult {
+                        id,
+                        numeric_id,
+                        dist: None,
+                        attributes: filter_attributes(
+                            row.attributes_with_text(),
+                            projection.as_deref(),
+                        ),
+                    },
+                ));
+            }
+            best.sort_unstable_by(|(left, a), (right, b)| {
+                let order = compare_scalar(left, right);
+                let order = if descending { order.reverse() } else { order };
+                order.then_with(|| compare_scalar(&a.wire_id(), &b.wire_id()))
+            });
+            best.truncate(top_k as usize);
+            Ok(())
+        })
+        .await?;
+        Ok(best.into_iter().map(|(_, row)| row).collect())
+    }
+
+    async fn visit_query_pages(
+        &self,
+        namespace: &str,
+        filters: Option<&Value>,
+        mut visit: impl FnMut(Vec<SearchListRow>) -> Result<(), TurbopufferError> + Send,
+    ) -> Result<(), TurbopufferError> {
+        let filter = filters.map(turbolisp_to_sql).transpose()?;
+        let mut cursor = None;
+        loop {
+            let page = self
+                .list_page(
+                    namespace,
+                    cursor.as_deref(),
+                    SEARCH_SCAN_PAGE_SIZE_MAX as usize,
+                    filter.as_deref(),
+                )
+                .await?;
+            visit(page.rows)?;
+            match page.next_cursor {
+                None => return Ok(()),
+                Some(next) if cursor.as_ref() == Some(&next) => {
+                    return Err(TurbopufferError::Other(
+                        "Search list cursor did not advance".into(),
+                    ));
+                }
+                Some(next) => cursor = Some(next),
+            }
+        }
+    }
+
+    async fn aggregate(&self, namespace: &str, body: &Value) -> Result<Value, TurbopufferError> {
+        self.capabilities()
+            .require(crate::capabilities::WireFeature::Aggregate)?;
+        validate_query_keys(
+            body,
+            &[
+                "aggregate_by",
+                "group_by",
+                "filters",
+                "top_k",
+                "limit",
+                "consistency",
+            ],
+        )?;
+        let aggregates = body["aggregate_by"]
+            .as_object()
+            .filter(|aggregates| !aggregates.is_empty())
+            .ok_or_else(|| invalid_query("aggregate_by must be a nonempty object"))?;
+        for expression in aggregates.values() {
+            if *expression != json!(["Count"]) && *expression != json!(["Count", "id"]) {
+                return Err(Self::unsupported("aggregate_by expression"));
+            }
+        }
+        let counts = |count| -> serde_json::Map<String, Value> {
+            aggregates
+                .keys()
+                .map(|name| (name.clone(), json!(count)))
+                .collect()
+        };
+        let filters = wire_filters(body);
+        let top_k = query_limit(body, 100)? as usize;
+        let Some(group_by) = body.get("group_by").filter(|value| !value.is_null()) else {
+            let count = if filters.is_none() {
+                self.namespace_info(namespace).await?["row_count"]
+                    .as_u64()
+                    .ok_or_else(|| {
+                        TurbopufferError::Other("Search metadata omitted row_count".into())
+                    })?
+            } else {
+                let mut count = 0;
+                self.visit_query_pages(namespace, filters, |rows| {
+                    count += rows.len() as u64;
+                    Ok(())
+                })
+                .await?;
+                count
+            };
+            return Ok(json!({"aggregations": counts(count), "billing": {}}));
+        };
+        let group_by = group_by
+            .as_array()
+            .filter(|fields| !fields.is_empty())
+            .ok_or_else(|| invalid_query("group_by must contain attribute names"))?;
+        let fields = group_by
+            .iter()
+            .map(|field| {
+                field
+                    .as_str()
+                    .ok_or_else(|| Self::unsupported("aggregate_by group_by expression"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut seen = HashSet::new();
+        if fields
+            .iter()
+            .any(|field| !seen.insert(field) || aggregates.contains_key(*field))
+        {
+            return Err(invalid_query(
+                "group_by and aggregate_by names must be distinct",
+            ));
+        }
+        if fields
+            .iter()
+            .any(|field| matches!(*field, "vector" | "vectors"))
+        {
+            return Err(Self::unsupported("aggregate_by group_by vector"));
+        }
+        // A native facet is ordered by frequency and can truncate keys.
+        // Scanning keeps all key tuples, including missing (null) values.
+        let mut groups = HashMap::<String, (Vec<Value>, u64)>::new();
+        self.visit_query_pages(namespace, filters, |rows| {
+            for row in rows {
+                let keys = fields
+                    .iter()
+                    .map(|field| row.scalar_key(field))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let key = serde_json::to_string(&keys).expect("JSON values serialize");
+                groups.entry(key).or_insert((keys, 0)).1 += 1;
+            }
+            Ok(())
+        })
+        .await?;
+        let mut groups: Vec<_> = groups.into_values().collect();
+        groups.sort_unstable_by(|(a, _), (b, _)| {
+            a.iter()
+                .zip(b)
+                .map(|(x, y)| compare_scalar(x, y))
+                .find(|order| order.is_ne())
+                .unwrap_or(Ordering::Equal)
+        });
+        let groups: Vec<_> = groups
+            .into_iter()
+            .take(top_k)
+            .map(|(keys, count)| {
+                let mut values = counts(count);
+                values.extend(fields.iter().map(|name| (*name).to_owned()).zip(keys));
+                values
+            })
+            .collect();
+        Ok(json!({"aggregation_groups": groups, "billing": {}}))
+    }
+
     async fn execute_multi_query(
         &self,
         namespace: &str,
@@ -1188,31 +1438,30 @@ impl HttpSearchClient {
         body: Option<&Value>,
     ) -> Result<Value, TurbopufferError> {
         if !(2..=16).contains(&legs.len()) {
-            return Err(invalid_multi_query("multi-query requires 2..16 legs"));
+            return Err(invalid_query("multi-query requires 2..16 legs"));
         }
         let rrf = rerank_by
             .map(|rank| parse_rrf(rank, legs.len()))
             .transpose()?;
-        let projection = body.map(multi_query_projection).transpose()?.flatten();
+        let projection = body.map(query_projection).transpose()?.flatten();
         let legs = legs
             .iter()
             .map(|leg| {
                 let rank = leg
                     .get("rank_by")
-                    .ok_or_else(|| invalid_multi_query("every query leg needs rank_by"))?;
-                let limit = multi_query_limit(leg, 10)?;
+                    .ok_or_else(|| invalid_query("every query leg needs rank_by"))?;
+                let limit = query_limit(leg, 10)?;
                 let include = if rrf.is_some() {
                     projection.clone()
                 } else {
-                    multi_query_projection(leg)?
+                    query_projection(leg)?
                 };
                 Ok((rank, limit, leg.get("filters"), include))
             })
             .collect::<Result<Vec<_>, TurbopufferError>>()?;
         let default_limit = legs.iter().map(|leg| leg.1).max().unwrap_or(10);
-        let result_limit = body.map_or(Ok(default_limit), |body| {
-            multi_query_limit(body, default_limit)
-        })?;
+        let result_limit =
+            body.map_or(Ok(default_limit), |body| query_limit(body, default_limit))?;
 
         let outcomes =
             futures::future::try_join_all(legs.iter().map(|(rank, limit, filters, include)| {
@@ -1234,20 +1483,7 @@ impl HttpSearchClient {
         let results: Vec<Value> = outcomes
             .into_iter()
             .map(|outcome| {
-                let rows: Vec<Value> = outcome
-                    .rows
-                    .into_iter()
-                    .map(|result| {
-                        let id = result.wire_id();
-                        let mut row: serde_json::Map<String, Value> =
-                            result.attributes.into_iter().collect();
-                        if let Some(dist) = result.dist {
-                            row.insert("$dist".to_owned(), json!(dist));
-                        }
-                        row.insert("id".to_owned(), id);
-                        Value::Object(row)
-                    })
-                    .collect();
+                let rows: Vec<Value> = outcome.rows.into_iter().map(wire_row).collect();
                 json!({"rows": rows})
             })
             .collect();
@@ -1258,6 +1494,70 @@ impl HttpSearchClient {
         } else {
             Ok(json!({"results": results, "billing": billing}))
         }
+    }
+}
+
+fn metadata_order(rank: &Value) -> Option<(&str, bool)> {
+    match rank.as_array()?.as_slice() {
+        [field, direction] => match direction.as_str()? {
+            "asc" => Some((field.as_str()?, false)),
+            "desc" => Some((field.as_str()?, true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn validate_query_keys(body: &Value, allowed: &[&str]) -> Result<(), TurbopufferError> {
+    for key in body
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| fields.keys())
+    {
+        if !allowed.contains(&key.as_str()) {
+            return Err(HttpSearchClient::unsupported(key));
+        }
+    }
+    Ok(())
+}
+
+fn wire_filters(body: &Value) -> Option<&Value> {
+    body.get("filters").filter(|filters| !filters.is_null())
+}
+
+fn wire_row(result: QueryResult) -> Value {
+    let id = result.wire_id();
+    let mut row: serde_json::Map<String, Value> = result.attributes.into_iter().collect();
+    if let Some(dist) = result.dist {
+        row.insert("$dist".to_owned(), json!(dist));
+    }
+    row.insert("id".to_owned(), id);
+    Value::Object(row)
+}
+
+fn compare_scalar(a: &Value, b: &Value) -> Ordering {
+    let integer = |n: &serde_json::Number| {
+        n.as_u64()
+            .map(i128::from)
+            .or_else(|| n.as_i64().map(i128::from))
+    };
+    let kind = |value: &Value| match value {
+        Value::Null => 0,
+        Value::Bool(_) => 1,
+        Value::Number(_) => 2,
+        _ => 3,
+    };
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => match (integer(a), integer(b)) {
+            (Some(a), Some(b)) => a.cmp(&b),
+            _ => a
+                .as_f64()
+                .partial_cmp(&b.as_f64())
+                .unwrap_or(Ordering::Equal),
+        },
+        (Value::String(a), Value::String(b)) => a.cmp(b),
+        (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
+        _ => kind(a).cmp(&kind(b)),
     }
 }
 
@@ -1350,6 +1650,21 @@ struct SearchListRow {
 }
 
 impl SearchListRow {
+    fn scalar_key(&self, field: &str) -> Result<Value, TurbopufferError> {
+        let value = match field {
+            "id" => match &self.id {
+                SearchId::U64(id) => json!(id),
+                SearchId::String(id) => json!(id),
+            },
+            "text" if self.text.is_some() => json!(self.text),
+            _ => self.attributes.get(field).cloned().unwrap_or(Value::Null),
+        };
+        if value.is_array() || value.is_object() {
+            return Err(HttpSearchClient::unsupported("non-scalar query attribute"));
+        }
+        Ok(value)
+    }
+
     fn attributes_with_text(&self) -> HashMap<String, Value> {
         let mut attributes = self.attributes.clone();
         if let Some(text) = &self.text {
@@ -1665,6 +1980,99 @@ mod tests {
     fn rejects_unportable_filters_by_name() {
         let err = turbolisp_to_sql(&json!(["text", "Fuzzy", "typo"])).unwrap_err();
         assert!(format!("{err}").contains("UnsupportedByStore"));
+    }
+
+    #[tokio::test]
+    async fn attribute_only_upserts_keep_typed_ids_and_attributes() {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let base_url = spawn_capture_server(Arc::clone(&captured)).await;
+        let client = HttpSearchClient::new(None, &base_url);
+        for (namespace, id) in [("numbers", json!(u64::MAX)), ("strings", json!("007"))] {
+            let mut attributes = HashMap::from([("score".to_owned(), json!(14))]);
+            if id.is_u64() {
+                attributes.insert(WIRE_ID_ATTR.to_owned(), id.clone());
+            }
+            client
+                .upsert(
+                    namespace,
+                    &[UpsertDoc {
+                        id: SearchId::from_value(&id).unwrap().as_string(),
+                        vector: None,
+                        vectors: None,
+                        attributes,
+                    }],
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                captured.lock().unwrap().last().unwrap()["rows"],
+                json!([{"id": id, "vector": [0.0], "attributes": {"score": 14}}])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn order_and_group_count_consume_every_filtered_page() {
+        use axum::extract::Query;
+        use axum::routing::get;
+        use axum::{Json, Router};
+
+        let app = Router::new().route(
+            "/ns/test/list",
+            get(|Query(query): Query<HashMap<String, String>>| async move {
+                assert_eq!(query["filter"], "active = true");
+                match query.get("cursor").map(String::as_str) {
+                    None => Json(json!({
+                        "rows": [{"id": u64::MAX, "vector": [0.0], "attributes": {"group": "x", "score": 2}}],
+                        "next_cursor": "next",
+                    })),
+                    Some("next") => Json(json!({
+                        "rows": [
+                            {"id": u64::MAX - 1, "vector": [0.0], "attributes": {"group": "x", "score": 3}},
+                            {"id": 3, "vector": [0.0], "attributes": {"score": 7}},
+                        ],
+                        "next_cursor": null,
+                    })),
+                    other => panic!("unexpected cursor: {other:?}"),
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpSearchClient::new(None, &format!("http://{address}"));
+        let filter = json!(["active", "Eq", true]);
+        let ordered = client
+            .ranked_query(
+                "test",
+                &json!(["id", "desc"]),
+                2,
+                Some(&filter),
+                Some(&IncludeAttributes::Fields(vec!["score".into()])),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            ordered.rows.into_iter().map(wire_row).collect::<Vec<_>>(),
+            json!([{"id":u64::MAX,"score":2},{"id":u64::MAX-1,"score":3}])
+                .as_array()
+                .unwrap()
+                .clone(),
+        );
+        let grouped = client
+            .aggregate(
+                "test",
+                &json!({
+                    "aggregate_by": {"n": ["Count", "id"]}, "group_by": ["group"],
+                    "filters": filter, "top_k": 2,
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            grouped,
+            json!({"aggregation_groups":[{"group":null,"n":1},{"group":"x","n":2}],"billing":{}})
+        );
     }
 
     #[tokio::test]
