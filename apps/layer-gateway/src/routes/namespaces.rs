@@ -147,6 +147,17 @@ async fn delete_namespace_inner(
             .map_err(|e| AppError::Upstream(format!("VectorStore namespace delete failed: {e}")))?;
 
         drop(upstream_timer);
+        if upstream.status == 422
+            && serde_json::from_slice::<Value>(&upstream.body).is_ok_and(|body| {
+                body["error"] == vectorstore_core::capabilities::UNSUPPORTED_BY_STORE
+                    && body["route"] == "deleteNamespace"
+            })
+        {
+            return Err(AppError::from_turbopuffer(
+                TurbopufferError::Response(upstream),
+                "VectorStore namespace delete failed",
+            ));
+        }
         if upstream.status >= 400 && upstream.status != 404 {
             return Err(AppError::Upstream(format!(
                 "VectorStore namespace delete returned {}",

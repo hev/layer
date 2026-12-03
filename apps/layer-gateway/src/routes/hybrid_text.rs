@@ -1375,7 +1375,7 @@ pub(crate) async fn run_hybrid_text(
     if phase_one && expr.fuzziness != Fuzziness::Fixed(0) {
         return Err(AppError::unsupported_feature(
             store,
-            None,
+            Some("queryNamespace".to_string()),
             WireFeature::Fuzzy.id(),
             "phase-one hybrid requires fuzziness: 0",
         ));
@@ -1383,7 +1383,7 @@ pub(crate) async fn run_hybrid_text(
     if phase_one && request.cursor.is_some() {
         return Err(AppError::unsupported_feature(
             store,
-            None,
+            Some("queryNamespace".to_string()),
             WireFeature::Pagination.id(),
             "phase-one hybrid takes no cursor",
         ));
@@ -1391,7 +1391,7 @@ pub(crate) async fn run_hybrid_text(
     if phase_one && request.temporal_filter.is_some() {
         return Err(AppError::unsupported_feature(
             store,
-            None,
+            Some("queryNamespace".to_string()),
             WireFeature::Temporal.id(),
             "phase-one hybrid takes no temporal_filter",
         ));
