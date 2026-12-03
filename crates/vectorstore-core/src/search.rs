@@ -451,7 +451,15 @@ impl HttpSearchClient {
             .await
             .map_err(|e| TurbopufferError::Other(e.to_string()))?;
         let body = json_response(resp).await?;
-        serde_json::from_value(body).map_err(|e| TurbopufferError::Other(e.to_string()))
+        let mut page: SearchListPage =
+            serde_json::from_value(body).map_err(|e| TurbopufferError::Other(e.to_string()))?;
+        for row in &mut page.rows {
+            row.attributes = std::mem::take(&mut row.attributes)
+                .into_iter()
+                .map(|(name, value)| (decode_attr_name(&name).into_owned(), value))
+                .collect();
+        }
+        Ok(page)
     }
 }
 
@@ -616,7 +624,7 @@ impl TurbopufferClient for HttpSearchClient {
                                 let key = key.as_str();
                                 key != "text" && !key.starts_with("_hevlayer_")
                             })
-                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .map(|(key, value)| (encode_attr_name(key).into_owned(), value.clone()))
                             .collect(),
                     ),
                 );
@@ -663,16 +671,17 @@ impl TurbopufferClient for HttpSearchClient {
             .require(crate::capabilities::WireFeature::PatchRows)?;
         let mut upserts = Vec::with_capacity(docs.len());
         for doc in docs {
-            let mut row = self
-                .fetch_full_row(namespace, &doc.id)
-                .await?
-                .ok_or_else(|| {
-                    TurbopufferError::NotFound(format!("search row {} not found", doc.id))
-                })?;
+            // Turbopuffer ignores a patch whose row does not exist.
+            let Some(mut row) = self.fetch_full_row(namespace, &doc.id).await? else {
+                continue;
+            };
             for (key, value) in &doc.attributes {
                 row.attributes.insert(key.clone(), value.clone());
             }
             upserts.push(row.into_upsert_doc());
+        }
+        if upserts.is_empty() {
+            return Ok(TurbopufferWriteOutcome { billing: None });
         }
         self.upsert(namespace, &upserts).await
     }
@@ -1009,9 +1018,10 @@ impl TurbopufferClient for HttpSearchClient {
         self.capabilities()
             .require(crate::capabilities::WireFeature::Facet)?;
         let filter = filters.map(turbolisp_to_sql).transpose()?;
+        let wire_field = encode_attr_name(field);
         let body = json!({
             "filter": filter,
-            "fields": [field],
+            "fields": [wire_field],
             "top": top,
         });
         let body = self
@@ -1021,9 +1031,9 @@ impl TurbopufferClient for HttpSearchClient {
             .get("facets")
             .and_then(Value::as_array)
             .and_then(|facets| {
-                facets
-                    .iter()
-                    .find(|facet| facet.get("field").and_then(Value::as_str) == Some(field))
+                facets.iter().find(|facet| {
+                    facet.get("field").and_then(Value::as_str) == Some(wire_field.as_ref())
+                })
             })
             .and_then(|facet| facet.get("buckets").and_then(Value::as_array))
             .map(|buckets| {
@@ -1071,12 +1081,17 @@ fn wire_metadata(namespace: &str, info: &Value) -> Value {
             "Boolean" => "bool",
             _ => continue,
         };
-        schema.insert(name.to_owned(), json!({"type": kind}));
+        schema.insert(decode_attr_name(name).into_owned(), json!({"type": kind}));
     }
     if let Some(dim) = info["vector_dim"].as_u64() {
+        let ann = match info["distance_metric"].as_str() {
+            Some("cosine") => json!({"distance_metric": "cosine_distance"}),
+            Some("l2") => json!({"distance_metric": "euclidean_squared"}),
+            _ => json!(true),
+        };
         schema.insert(
             "vector".to_owned(),
-            json!({"type": format!("[{dim}]f32"), "ann": true}),
+            json!({"type": format!("[{dim}]f32"), "ann": ann}),
         );
     }
     if info["has_fts_index"].as_bool() == Some(true) {
@@ -1089,7 +1104,9 @@ fn wire_metadata(namespace: &str, info: &Value) -> Value {
         "id": namespace,
         "schema": schema,
         "approx_row_count": info["row_count"].as_u64().unwrap_or_default(),
+        "approx_num_rows": info["row_count"].as_u64().unwrap_or_default(),
         "approx_logical_bytes": info["approx_logical_bytes"].as_u64().unwrap_or_default(),
+        "approx_size_bytes": info["approx_logical_bytes"].as_u64().unwrap_or_default(),
         "index": {"status": "up-to-date"},
     });
     if let Some(updated_at) = info["last_write_ms"]
@@ -1693,7 +1710,12 @@ fn search_results_to_query_results(
             let attributes: HashMap<String, Value> = row
                 .get("attributes")
                 .and_then(Value::as_object)
-                .map(|attrs| attrs.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+                .map(|attrs| {
+                    attrs
+                        .iter()
+                        .map(|(k, v)| (decode_attr_name(k).into_owned(), v.clone()))
+                        .collect()
+                })
                 .unwrap_or_default();
             let mut attributes = attributes;
             if let Some(text) = row.get("text").and_then(Value::as_str) {
@@ -2011,15 +2033,62 @@ fn search_fuzzy_value(opts: &Value) -> Result<Value, TurbopufferError> {
 }
 
 fn quote_ident(ident: &str) -> Result<String, TurbopufferError> {
-    if ident
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
-    {
-        Ok(ident.to_string())
-    } else {
-        Err(TurbopufferError::Other(format!(
-            "UnsupportedByStore: filter field {ident:?} is not a portable identifier"
-        )))
+    Ok(encode_attr_name(ident).into_owned())
+}
+
+/// Prefix of every encoded attribute name. A name that already starts with it
+/// is itself encoded, so a literal encoded-looking name never collides.
+const ATTR_PREFIX: &str = "hlenc_";
+
+/// The engine accepts only `[A-Za-z0-9_]` attribute names. Names that fit are
+/// sent unchanged. Any other name (and any name that starts with
+/// [`ATTR_PREFIX`]) is sent as `hlenc_` followed by its UTF-8 bytes, where
+/// `[a-z0-9]` is literal and every other byte is `_` plus two lowercase hex
+/// digits. The mapping is injective: encoded names always carry the prefix and
+/// unencoded names never do.
+pub(crate) fn encode_attr_name(name: &str) -> std::borrow::Cow<'_, str> {
+    let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if name.is_empty() || (plain && !name.starts_with(ATTR_PREFIX)) {
+        return std::borrow::Cow::Borrowed(name);
+    }
+    let mut out = String::from(ATTR_PREFIX);
+    for byte in name.bytes() {
+        if byte.is_ascii_lowercase() || byte.is_ascii_digit() {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("_{byte:02x}"));
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Inverse of [`encode_attr_name`]. Names the encoder could not have produced
+/// are returned unchanged.
+pub(crate) fn decode_attr_name(wire: &str) -> std::borrow::Cow<'_, str> {
+    let Some(rest) = wire.strip_prefix(ATTR_PREFIX) else {
+        return std::borrow::Cow::Borrowed(wire);
+    };
+    let bytes = rest.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'_' {
+            let Some(hex) = rest.get(idx + 1..idx + 3) else {
+                return std::borrow::Cow::Borrowed(wire);
+            };
+            let Ok(byte) = u8::from_str_radix(hex, 16) else {
+                return std::borrow::Cow::Borrowed(wire);
+            };
+            decoded.push(byte);
+            idx += 3;
+        } else {
+            decoded.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+    match String::from_utf8(decoded) {
+        Ok(name) if encode_attr_name(&name) == wire => std::borrow::Cow::Owned(name),
+        _ => std::borrow::Cow::Borrowed(wire),
     }
 }
 
@@ -2333,7 +2402,9 @@ mod tests {
                     "text": {"type": "string", "full_text_search": true},
                 },
                 "approx_row_count": 7,
+                "approx_num_rows": 7,
                 "approx_logical_bytes": 10,
+                "approx_size_bytes": 10,
                 "index": {"status": "up-to-date"},
                 "updated_at": "1970-01-01T00:00:01+00:00",
                 "last_write_at": "1970-01-01T00:00:01+00:00",
@@ -2779,6 +2850,280 @@ mod tests {
         assert_eq!(meta.approx_row_count, 7);
         assert_eq!(meta.count_settle, Some(7));
         assert_eq!(meta.raw["namespace"], "drug-labels");
+    }
+
+    #[test]
+    fn attribute_names_round_trip_without_collisions() {
+        // Engine-valid names are untouched.
+        for name in ["score", "my_bool", "A1", "text", "x"] {
+            assert_eq!(encode_attr_name(name), name);
+            assert_eq!(decode_attr_name(name), name);
+        }
+        assert_eq!(encode_attr_name("my-bool"), "hlenc_my_2dbool");
+        assert_eq!(
+            encode_attr_name("My-Str"),
+            "hlenc__4d".to_owned() + "y_2d_53tr"
+        );
+        let names = [
+            "my-bool",
+            "my-str",
+            "my_bool",
+            "my.bool",
+            "-",
+            "a b",
+            "naïve-ü",
+            "日本-語",
+            "$dist",
+            "hlenc_my_2dbool",
+            "hlenc_",
+            "hlenc_hlenc_5f",
+            "hlenc_my-bool",
+            "HLENC_x",
+            "_x-",
+        ];
+        let mut wire = HashSet::new();
+        for name in names {
+            let encoded = encode_attr_name(name).into_owned();
+            assert!(
+                encoded
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "{encoded}"
+            );
+            assert_eq!(decode_attr_name(&encoded), name, "{name}");
+            assert!(wire.insert(encoded), "collision for {name}");
+        }
+        // Wire names the encoder cannot have produced are left alone.
+        for foreign in [
+            "hlenc_zz_",
+            "hlenc_A",
+            "hlenc__2D",
+            "hlenc__ff",
+            "hlenc_x_2",
+        ] {
+            assert_eq!(decode_attr_name(foreign), foreign);
+        }
+    }
+
+    #[test]
+    fn filters_encode_hyphenated_fields() {
+        assert_eq!(
+            turbolisp_to_sql(&json!([
+                "And",
+                [["my-bool", "Eq", true], ["my_str", "In", ["a"]]]
+            ]))
+            .unwrap(),
+            "(hlenc_my_2dbool = true AND my_str IN ('a'))"
+        );
+    }
+
+    #[tokio::test]
+    async fn hyphenated_attributes_round_trip_the_whole_lifecycle() {
+        use axum::extract::Query;
+        use axum::routing::{get, post};
+        use axum::{Json, Router};
+
+        #[derive(Default)]
+        struct Wire {
+            rows: Vec<Value>,
+            filters: Vec<String>,
+        }
+        type Shared = Arc<Mutex<Wire>>;
+        async fn upsert(State(wire): State<Shared>, Json(body): Json<Value>) -> Json<Value> {
+            let mut wire = wire.lock().unwrap();
+            for row in body["rows"].as_array().unwrap() {
+                let id = row["id"].clone();
+                wire.rows.retain(|stored| stored["id"] != id);
+                wire.rows.push(row.clone());
+            }
+            Json(json!({"upserted": 1}))
+        }
+        async fn list(
+            State(wire): State<Shared>,
+            Query(query): Query<HashMap<String, String>>,
+        ) -> Json<Value> {
+            let mut wire = wire.lock().unwrap();
+            if let Some(filter) = query.get("filter") {
+                wire.filters.push(filter.clone());
+            }
+            let rows = wire.rows.clone();
+            let rows = match query.get("filter").and_then(|f| f.strip_prefix("id = '")) {
+                Some(id) => rows
+                    .into_iter()
+                    .filter(|row| format!("{}'", row["id"].as_str().unwrap()) == id)
+                    .collect(),
+                None => rows,
+            };
+            Json(json!({"rows": rows, "next_cursor": null}))
+        }
+        async fn info() -> Json<Value> {
+            Json(json!({
+                "id_type": "string",
+                "row_count": 2,
+                "schema": [
+                    {"name": "hlenc_my_2dbool", "data_type": "Boolean"},
+                    {"name": "my_str", "data_type": "Utf8"}
+                ]
+            }))
+        }
+        let wire = Shared::default();
+        let app = Router::new()
+            .route("/ns/{ns}", get(info))
+            .route("/ns/{ns}/upsert", post(upsert))
+            .route("/ns/{ns}/list", get(list))
+            .with_state(Arc::clone(&wire));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpSearchClient::new(None, &base_url);
+
+        let doc = |id: &str, flag: bool, name: &str| UpsertDoc {
+            id: id.to_owned(),
+            vector: Some(vec![0.0]),
+            vectors: None,
+            attributes: HashMap::from([
+                ("my-bool".to_owned(), json!(flag)),
+                ("my-str".to_owned(), json!(name)),
+                ("hlenc_my_2dbool".to_owned(), json!("literal")),
+                ("plain".to_owned(), json!(1)),
+            ]),
+        };
+        client
+            .upsert("ns", &[doc("a", true, "x"), doc("b", false, "y")])
+            .await
+            .unwrap();
+        // Request: encoded on the wire, valid names unchanged, no collisions.
+        let stored = wire.lock().unwrap().rows[0]["attributes"].clone();
+        let keys: HashSet<_> = stored.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(
+            keys,
+            HashSet::from(
+                [
+                    "hlenc_my_2dbool",
+                    "hlenc_my_2dstr",
+                    "hlenc_hlenc_5fmy_5f2dbool",
+                    "plain"
+                ]
+                .map(str::to_owned)
+            )
+        );
+        // Response: decoded back to the caller's names.
+        let fetched = client.fetch("ns", "a").await.unwrap().unwrap();
+        assert_eq!(fetched.attributes["my-bool"], json!(true));
+        assert_eq!(fetched.attributes["hlenc_my_2dbool"], json!("literal"));
+        assert_eq!(fetched.attributes["my-str"], json!("x"));
+
+        // A patch of a missing row is ignored, as on Turbopuffer.
+        client
+            .patch(
+                "ns",
+                &[PatchDoc {
+                    id: "missing".to_owned(),
+                    attributes: HashMap::from([("my-bool".to_owned(), json!(true))]),
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(wire.lock().unwrap().rows.len(), 2);
+
+        // Patch merges decoded names and re-encodes them.
+        client
+            .patch(
+                "ns",
+                &[PatchDoc {
+                    id: "a".to_owned(),
+                    attributes: HashMap::from([("my-str".to_owned(), json!("patched"))]),
+                }],
+            )
+            .await
+            .unwrap();
+        let fetched = client.fetch("ns", "a").await.unwrap().unwrap();
+        assert_eq!(fetched.attributes["my-str"], json!("patched"));
+        assert_eq!(fetched.attributes["my-bool"], json!(true));
+        client
+            .patch_columns(
+                "ns",
+                &PatchColumns {
+                    ids: vec!["b".to_owned()],
+                    columns: HashMap::from([("my-bool".to_owned(), vec![json!(true)])]),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            client.fetch("ns", "b").await.unwrap().unwrap().attributes["my-bool"],
+            json!(true)
+        );
+
+        // Filters, projection, order_by and group_by through the wire route.
+        client
+            .scan_page("ns", None, 10, Some(&json!(["my-bool", "Eq", true])), None)
+            .await
+            .unwrap();
+        assert_eq!(
+            wire.lock().unwrap().filters.last().unwrap(),
+            "hlenc_my_2dbool = true"
+        );
+        let query = |body: Value| {
+            let client = &client;
+            async move {
+                let response = client
+                    .passthrough("POST", "/v2/namespaces/ns/query", None, Some(body))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    response.status,
+                    200,
+                    "{}",
+                    String::from_utf8_lossy(&response.body)
+                );
+                serde_json::from_slice::<Value>(&response.body).unwrap()
+            }
+        };
+        let ordered = query(json!({
+            "rank_by": ["my-str", "desc"],
+            "limit": 10,
+            "include_attributes": ["my-str"],
+        }))
+        .await;
+        assert_eq!(
+            ordered["rows"],
+            json!([{"id": "b", "my-str": "y"}, {"id": "a", "my-str": "patched"}])
+        );
+        let excluded = query(json!({
+            "rank_by": ["my-str", "asc"],
+            "exclude_attributes": ["my-bool", "plain", "hlenc_my_2dbool"],
+            "filters": ["my-bool", "Eq", true],
+        }))
+        .await;
+        assert_eq!(excluded["rows"][0], json!({"id": "a", "my-str": "patched"}));
+        let grouped = query(json!({
+            "aggregate_by": {"n": ["Count"]},
+            "group_by": ["my-bool"],
+        }))
+        .await;
+        assert_eq!(
+            grouped["aggregation_groups"],
+            json!([{"my-bool": true, "n": 2}])
+        );
+        let metadata = client.head_namespace("ns").await.unwrap();
+        assert_eq!(metadata.raw["row_count"], 2);
+        let meta = wire_metadata(
+            "ns",
+            &json!({"schema": [
+                {"name": "hlenc_my_2dbool", "data_type": "Boolean"}
+            ]}),
+        );
+        assert_eq!(meta["schema"]["my-bool"]["type"], "bool");
+        let meta = wire_metadata(
+            "ns",
+            &json!({"vector_dim": 2, "distance_metric": "cosine", "row_count": 2}),
+        );
+        assert_eq!(meta["approx_num_rows"], 2);
+        assert_eq!(
+            meta["schema"]["vector"]["ann"],
+            json!({"distance_metric": "cosine_distance"})
+        );
     }
 
     async fn spawn_capture_server(captured: Arc<Mutex<Vec<Value>>>) -> String {

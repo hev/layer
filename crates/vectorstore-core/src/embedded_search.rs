@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use crate::models::{
     DocumentPage, DocumentResponse, FieldValueResult, IncludeAttributes, QueryResult,
 };
-use crate::search::{search_filter_and_fuzzy, turbolisp_to_sql};
+use crate::search::{decode_attr_name, search_filter_and_fuzzy, turbolisp_to_sql};
 use crate::turbopuffer::{
     IndexStatus, NamespaceMeta, PatchColumns, PatchDoc, TurbopufferClient, TurbopufferError,
     TurbopufferPassthroughResponse, TurbopufferQueryOutcome, TurbopufferWriteOutcome, UpsertDoc,
@@ -121,8 +121,11 @@ impl EmbeddedSearchClient {
                 .results
                 .into_iter()
                 .map(|row| {
-                    let mut attributes: HashMap<String, Value> =
-                        row.attributes.into_iter().collect();
+                    let mut attributes: HashMap<String, Value> = row
+                        .attributes
+                        .into_iter()
+                        .map(|(name, value)| (decode_attr_name(&name).into_owned(), value))
+                        .collect();
                     if let Some(text) = row.text {
                         attributes.insert("text".into(), Value::String(text));
                     }
@@ -529,7 +532,7 @@ fn schema_map(info: &hevsearch_core::NamespaceInfo) -> serde_json::Map<String, V
             } else {
                 json!({ "type": arrow_type_to_store_type(&field.data_type) })
             };
-            (field.name.clone(), schema)
+            (decode_attr_name(&field.name).into_owned(), schema)
         })
         .collect()
 }
@@ -548,7 +551,11 @@ fn arrow_type_to_store_type(data_type: &str) -> &'static str {
     }
 }
 fn row_to_document(row: hevsearch_core::ListRow) -> DocumentResponse {
-    let mut attributes: HashMap<String, Value> = row.attributes.into_iter().collect();
+    let mut attributes: HashMap<String, Value> = row
+        .attributes
+        .into_iter()
+        .map(|(name, value)| (decode_attr_name(&name).into_owned(), value))
+        .collect();
     if let Some(text) = row.text {
         attributes.insert("text".into(), Value::String(text));
     }

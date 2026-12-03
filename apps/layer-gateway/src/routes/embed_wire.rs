@@ -7,7 +7,7 @@
 //! `Embed` are never forwarded.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::embedding::multimodal::{
+    validate_input, EmbedInput, InputModality, MediaSource, MultimodalEmbedderClient,
+    MultimodalError, EMBEDDINGGEMMA_2, EMBEDDINGGEMMA_2_MODEL,
+};
 use crate::embedding::{
     is_clip_model, EmbeddingError, EmbeddingModality, EmbeddingPurpose, EmbeddingRequest,
 };
@@ -292,6 +296,9 @@ async fn prepare_write_profiles(
                 .iter()
                 .find(|profile| profile.source == attribute)
                 .cloned();
+            if parsed.model == EMBEDDINGGEMMA_2_MODEL {
+                configure_gemma2_profile(state, &mut parsed)?;
+            }
             if native_wire {
                 prepare_native_wire_profile(
                     state,
@@ -308,7 +315,8 @@ async fn prepare_write_profiles(
             if parsed.serving == ServingPreference::Worker {
                 pin_worker_profile(state, &mut parsed, previous.as_ref()).await?;
             }
-            if parsed.serving == ServingPreference::Local {
+            if parsed.serving == ServingPreference::Local && parsed.model != EMBEDDINGGEMMA_2_MODEL
+            {
                 match local_leg(state, &parsed.model) {
                     LocalLeg::Lattice => {
                         if state.lattice_embedding_provider.is_none() {
@@ -471,11 +479,12 @@ async fn prepare_write_profiles(
         if inputs.values.is_empty() {
             continue;
         }
-        let values = inputs
-            .values
-            .iter()
-            .map(|value| apply_instruction(profile.instructions.document.as_deref(), value))
-            .collect::<Vec<_>>();
+        let mut values = inputs.values;
+        if let Some(instruction) = profile.instructions.document.as_deref() {
+            for value in &mut values {
+                *value = apply_instruction(Some(instruction), value);
+            }
+        }
         let vectors = resolve_vectors(
             state,
             namespace,
@@ -799,12 +808,26 @@ async fn prepare_rank_by(
         ));
     }
 
+    let gemma2_declared = declared
+        .as_ref()
+        .is_some_and(|profile| profile.model == EMBEDDINGGEMMA_2_MODEL);
+    if explicit_model.is_some_and(|model| {
+        (gemma2_declared || model == EMBEDDINGGEMMA_2_MODEL)
+            && declared
+                .as_ref()
+                .is_some_and(|profile| model != profile.model)
+    }) {
+        return Err(AppError::BadRequest(
+            "query embedding model must match the declared namespace profile".to_string(),
+        ));
+    }
+    let gemma2 = gemma2_declared || explicit_model == Some(EMBEDDINGGEMMA_2_MODEL);
     let serving = declared
         .as_ref()
         .map(|profile| profile.serving)
         .unwrap_or(ServingPreference::Native);
     let gateway_served = serving.gateway_served(store);
-    if !gateway_served && !force_gateway {
+    if !gateway_served && !force_gateway && !gemma2 {
         let resolved = explicit_model
             .map(|model| {
                 (
@@ -897,7 +920,9 @@ async fn prepare_rank_by(
         declaration: None,
     };
     let mut profile = profile;
-    if store == EmbedStore::NativeWire && declared.is_none() {
+    if gemma2 {
+        configure_gemma2_profile(state, &mut profile)?;
+    } else if store == EmbedStore::NativeWire && declared.is_none() {
         // No stored profile: resolve `native` the way a declaration would.
         resolve_native_wire_serving(state, &mut profile, None).await?;
         if profile.serving == ServingPreference::Local {
@@ -1624,9 +1649,153 @@ fn validate_model(model: &str) -> Result<(), AppError> {
     if valid {
         Ok(())
     } else {
-        Err(AppError::Validation(format!(
-            "embedding model `{model}` must be provider-namespaced (for example `voyage/voyage-4-lite`)"
-        )))
+        Err(AppError::BadRequest(
+            "embedding model must be provider-namespaced (for example `voyage/voyage-4-lite`)"
+                .to_string(),
+        ))
+    }
+}
+
+fn gemma2_provider(state: &AppState) -> Result<&MultimodalEmbedderClient, AppError> {
+    state
+        .multimodal_embedding_provider
+        .as_deref()
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "google/embeddinggemma-2 requires LAYER_MULTIMODAL_EMBED_URL".to_string(),
+            )
+        })
+}
+
+fn configure_gemma2_profile(
+    state: &AppState,
+    profile: &mut EmbeddingProfile,
+) -> Result<(), AppError> {
+    gemma2_provider(state)?;
+    if !matches!(
+        profile.serving,
+        ServingPreference::Native | ServingPreference::Local
+    ) || profile.has_extensions()
+    {
+        return Err(AppError::BadRequest(
+            "google/embeddinggemma-2 accepts model, dims, attribute and native or local serving"
+                .to_string(),
+        ));
+    }
+    profile.serving = ServingPreference::Local;
+    profile.dims = Some(
+        EMBEDDINGGEMMA_2
+            .resolve_dimensions(profile.dims)
+            .map_err(map_gemma2_error)?,
+    );
+    Ok(())
+}
+
+fn gemma2_input(value: &str) -> Result<EmbedInput, AppError> {
+    let invalid = || {
+        AppError::Validation("media must be an inline base64 image or video data URL".to_string())
+    };
+    let Some(data) = value.strip_prefix("data:") else {
+        return Ok(EmbedInput::Text(value.to_string()));
+    };
+    let (header, encoded) = data.split_once(',').ok_or_else(invalid)?;
+    let header = header.strip_suffix(";base64").ok_or_else(invalid)?;
+    let (mime, duration_ms) = match header.split_once(';') {
+        Some((mime, parameter)) if mime.starts_with("video/") => {
+            let duration = parameter
+                .strip_prefix("duration_ms=")
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(invalid)?;
+            (mime, Some(duration))
+        }
+        Some(_) => return Err(invalid()),
+        None => (header, None),
+    };
+    let modality = if mime.starts_with("image/") {
+        InputModality::Image
+    } else if mime.starts_with("video/") {
+        InputModality::Video
+    } else {
+        return Err(AppError::UnsupportedMediaType(
+            "expected image or video media".to_string(),
+        ));
+    };
+    let cap = EMBEDDINGGEMMA_2.max_bytes(modality);
+    if encoded.len() as u64 > cap.div_ceil(3) * 4 {
+        return Err(AppError::Validation(format!(
+            "inline media exceeds {cap} bytes"
+        )));
+    }
+    let bytes_or_ref = MediaSource::Bytes(BASE64_STANDARD.decode(encoded).map_err(|_| invalid())?);
+    let mime = Some(mime.to_string());
+    Ok(match modality {
+        InputModality::Image => EmbedInput::Image { mime, bytes_or_ref },
+        _ => EmbedInput::Video {
+            mime,
+            bytes_or_ref,
+            duration_ms,
+        },
+    })
+}
+
+async fn resolve_gemma2_vectors(
+    state: &AppState,
+    namespace: &str,
+    profile: &EmbeddingProfile,
+    purpose: EmbeddingPurpose,
+    values: &[String],
+) -> Result<ResolvedVectors, AppError> {
+    let provider = gemma2_provider(state)?;
+    let options = crate::embedding::multimodal::MultimodalClientOptions::default();
+    if values.iter().map(|value| value.len() as u64).sum::<u64>() > options.max_request_bytes {
+        return Err(AppError::Validation(
+            "combined Gemma 2 inputs exceed the payload cap".to_string(),
+        ));
+    }
+    // Validate the entire write before sending any batch to the sidecar.
+    let inputs = values
+        .iter()
+        .map(|value| {
+            let input = gemma2_input(value)?;
+            validate_input(&EMBEDDINGGEMMA_2, &input).map_err(map_gemma2_error)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    state
+        .metrics
+        .observe_embed_request(namespace, &profile.model, profile.serving.label());
+    let deadline = match purpose {
+        EmbeddingPurpose::Document => Duration::from_secs(60),
+        EmbeddingPurpose::Query => Duration::from_secs(10),
+    };
+    let vectors = tokio::time::timeout(deadline, async {
+        let mut vectors = Vec::with_capacity(inputs.len());
+        for batch in inputs.chunks(options.max_batch_inputs) {
+            let output = provider
+                .embed_validated(batch, profile.dims, purpose)
+                .await?;
+            vectors.extend(output.vectors);
+        }
+        Ok::<_, MultimodalError>(vectors)
+    })
+    .await
+    .map_err(|_| AppError::Gemma2Unavailable)?
+    .map_err(map_gemma2_error)?;
+    Ok(ResolvedVectors {
+        vectors,
+        cache: Vec::new(),
+    })
+}
+
+fn map_gemma2_error(error: MultimodalError) -> AppError {
+    match error.status() {
+        StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => {
+            AppError::Gemma2Unavailable
+        }
+        StatusCode::UNSUPPORTED_MEDIA_TYPE => {
+            AppError::UnsupportedMediaType(error.code().to_string())
+        }
+        StatusCode::UNPROCESSABLE_ENTITY => AppError::Validation(error.code().to_string()),
+        _ => AppError::Upstream("Gemma 2 embedding service failed".to_string()),
     }
 }
 
@@ -2125,6 +2294,9 @@ async fn resolve_vectors(
     texts: &[String],
     performance: &mut Value,
 ) -> Result<ResolvedVectors, AppError> {
+    if profile.model == EMBEDDINGGEMMA_2_MODEL {
+        return resolve_gemma2_vectors(state, namespace, profile, purpose, texts).await;
+    }
     let mut pending_cache = Vec::new();
     let request = EmbeddingRequest {
         model: &profile.model,
@@ -2620,6 +2792,30 @@ fn profile_key(namespace: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gemma2_inline_media_preserves_video_metadata_and_rejects_invalid_encoding() {
+        assert_eq!(
+            gemma2_input("https://example.com/still.png").unwrap(),
+            EmbedInput::Text("https://example.com/still.png".to_string())
+        );
+        assert_eq!(
+            gemma2_input("data:video/mp4;duration_ms=1000;base64,AA==").unwrap(),
+            EmbedInput::Video {
+                mime: Some("video/mp4".to_string()),
+                bytes_or_ref: MediaSource::Bytes(vec![0]),
+                duration_ms: Some(1000),
+            }
+        );
+        assert!(matches!(
+            gemma2_input("data:video/mp4;duration_ms=bad;base64,AA=="),
+            Err(AppError::Validation(_))
+        ));
+        assert!(matches!(
+            gemma2_input("data:image/png,AA=="),
+            Err(AppError::Validation(_))
+        ));
+    }
 
     #[test]
     fn legacy_local_text_declaration_roundtrips_without_adding_extensions() {

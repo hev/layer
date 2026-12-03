@@ -331,6 +331,7 @@ pub async fn run_with_options(options: ServerOptions) {
         turbopuffer: turbopuffer.clone(),
         embedding_provider,
         http_embedding_provider,
+        multimodal_embedding_provider: None,
         lattice_embedding_provider,
         local_clip_embedding_provider,
         embedding_cache: Arc::new(DashMap::new()),

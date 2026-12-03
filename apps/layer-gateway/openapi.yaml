@@ -3592,7 +3592,10 @@ components:
         an alias for `local`. `serving.prefer` accepts exactly `native` (default),
         `turbopuffer` (alias `autoscaler`), `local` (alias `lattice`), or `worker`.
         Worker routes to the InfraRules embedder whose model matches, using its OpenAI-compatible
-        /v1/embeddings endpoint. Worker profiles pin the image digest; changing it
+        /v1/embeddings endpoint. The gateway routes `google/embeddinggemma-2` through
+        `LAYER_MULTIMODAL_EMBED_URL`. Its string source accepts text and inline base64
+        image or video data URLs. Its namespace profile also serves inline Embed queries
+        and /search text queries. Worker profiles pin the image digest; changing it
         requires re-indexing. Waking workers return 503 with Retry-After. Invalid
         vectors return 502 before cache insertion or store writes. There is no fallback
         between explicit providers. The Turbopuffer provider path accepts supported

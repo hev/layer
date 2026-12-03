@@ -205,6 +205,7 @@ pub(crate) async fn execute_federated_query(
 
     let mut successes = Vec::new();
     let mut errors = Vec::new();
+    let mut gemma2_outages = 0;
     for (namespace, result) in outputs {
         match result {
             Ok(output) => successes.push(output),
@@ -214,8 +215,20 @@ pub(crate) async fn execute_federated_query(
                 }
                 errors.push(filter_schema_mismatch_error(namespace, message));
             }
-            Err(err @ AppError::Validation(_)) | Err(err @ AppError::Forbidden(_)) => {
-                return Err(err)
+            Err(
+                err @ (AppError::Validation(_)
+                | AppError::Forbidden(_)
+                | AppError::BadRequest(_)
+                | AppError::UnsupportedMediaType(_)),
+            ) => return Err(err),
+            Err(AppError::Gemma2Unavailable) if !envelope.strict => {
+                gemma2_outages += 1;
+                errors.push(NamespaceError {
+                    namespace,
+                    message: AppError::Gemma2Unavailable.to_string(),
+                    code: Some("service_unavailable".to_string()),
+                    detail: None,
+                });
             }
             Err(err) if envelope.strict => return Err(err),
             Err(err) => errors.push(NamespaceError {
@@ -228,6 +241,9 @@ pub(crate) async fn execute_federated_query(
     }
 
     if successes.is_empty() && !errors.is_empty() {
+        if gemma2_outages > 0 {
+            return Err(AppError::Gemma2Unavailable);
+        }
         return Err(AppError::Upstream(
             "all federated query namespaces failed".to_string(),
         ));
@@ -747,8 +763,15 @@ async fn run_namespace_auto(
 async fn run_namespace_vector(
     state: &AppState,
     namespace: &str,
-    body: Value,
+    mut body: Value,
 ) -> Result<NamespaceOutput, AppError> {
+    let embedded = super::embed_wire::prepare_query(
+        state,
+        namespace,
+        &mut body,
+        super::embed_wire::EmbedStore::for_namespace(state, namespace),
+    )
+    .await?;
     let request: QueryRequest = serde_json::from_value(body)
         .map_err(|e| AppError::Validation(format!("invalid query request: {e}")))?;
     if request.cursor.is_some() {
@@ -779,7 +802,11 @@ async fn run_namespace_vector(
         stable_as_of: watermark,
         routing: None,
         hybrid: None,
-        merge_method: MergeMethod::Distance,
+        merge_method: if embedded.found && !embedded.passthrough {
+            MergeMethod::RankInterleave
+        } else {
+            MergeMethod::Distance
+        },
         vector_dim: output.request.vector.as_ref().map(Vec::len),
     })
 }

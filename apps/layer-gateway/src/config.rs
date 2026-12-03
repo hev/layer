@@ -116,6 +116,8 @@ pub struct Config {
     /// `http://embed:8081`. Unset means `prefer: local` serves only the
     /// in-process Lattice and CLIP artifacts below.
     pub embed_url: Option<String>,
+    /// Private HTTP(S) origin for the Gemma 2 multimodal protocol.
+    pub multimodal_embed_url: Option<String>,
     /// Whole-request inference budget for query embeddings through
     /// `embed_url`, in milliseconds. Defaults to 10 seconds.
     pub embed_query_timeout_ms: u64,
@@ -374,6 +376,9 @@ impl Config {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(60_000),
             embed_url: env::var("LAYER_EMBED_URL").ok().and_then(trimmed_non_empty),
+            multimodal_embed_url: env::var("LAYER_MULTIMODAL_EMBED_URL")
+                .ok()
+                .and_then(trimmed_non_empty),
             embed_query_timeout_ms: env::var("LAYER_EMBED_QUERY_TIMEOUT_MS")
                 .ok()
                 .and_then(|s| s.parse().ok())

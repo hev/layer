@@ -34,6 +34,9 @@ pub enum AppError {
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
 
+    #[error("Gemma 2 embedding service is unavailable")]
+    Gemma2Unavailable,
+
     #[error("Cache cold: {0}")]
     CacheCold(String),
 
@@ -45,6 +48,9 @@ pub enum AppError {
 
     #[error("GPU embedding worker unavailable: {0}")]
     EmbedWorkerUnavailable(String),
+
+    #[error("Unsupported media type: {0}")]
+    UnsupportedMediaType(String),
 
     #[error("Unsupported by store: {message}")]
     UnsupportedByStore {
@@ -356,6 +362,14 @@ impl IntoResponse for AppError {
                 None,
                 None,
             ),
+            AppError::Gemma2Unavailable => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service_unavailable",
+                self.to_string(),
+                None,
+                None,
+                None,
+            ),
             AppError::CacheCold(msg) => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "cache_cold",
@@ -376,6 +390,14 @@ impl IntoResponse for AppError {
                 StatusCode::UNPROCESSABLE_ENTITY,
                 "validation_error",
                 msg.clone(),
+                None,
+                None,
+                None,
+            ),
+            AppError::UnsupportedMediaType(message) => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "unsupported_media_type",
+                message.clone(),
                 None,
                 None,
                 None,

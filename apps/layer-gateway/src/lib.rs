@@ -119,6 +119,7 @@ pub struct AppState {
     /// (RFC 0120). Serves every `prefer: local` model that no in-process
     /// provider claims.
     pub http_embedding_provider: Option<Arc<embedding::HttpEmbeddingProvider>>,
+    pub multimodal_embedding_provider: Option<Arc<embedding::multimodal::MultimodalEmbedderClient>>,
     pub lattice_embedding_provider: Option<Arc<dyn embedding::EmbeddingProvider>>,
     pub local_clip_embedding_provider: Option<Arc<dyn embedding::EmbeddingProvider>>,
     pub embedding_cache: Arc<embedding::EmbeddingCache>,
