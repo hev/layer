@@ -186,6 +186,9 @@ fn encoded_namespace_segment(namespace: &str) -> String {
     percent_encoding::utf8_percent_encode(namespace, SEGMENT_SET).to_string()
 }
 
+/// Largest `limit` the Search `scalar-query` endpoint accepts.
+const SCALAR_QUERY_LIMIT_MAX: u32 = 10_000;
+
 /// Carries a validated wire ID through the string-keyed portable write plan.
 /// Search consumes this field before sending attributes to the engine.
 pub const WIRE_ID_ATTR: &str = "_hevlayer_search_wire_id";
@@ -1599,6 +1602,19 @@ impl HttpSearchClient {
         if matches!(field, "vector" | "vectors") {
             return Err(invalid_query("cannot order by a vector attribute"));
         }
+        if let Some(rows) = self
+            .native_order_rows(
+                namespace,
+                field,
+                descending,
+                top_k,
+                filters,
+                include_attributes,
+            )
+            .await?
+        {
+            return Ok(rows);
+        }
         let projection = include_attribute_fields(include_attributes);
         let mut best = Vec::new();
         self.visit_query_pages(namespace, filters, |rows| {
@@ -1629,6 +1645,200 @@ impl HttpSearchClient {
         })
         .await?;
         Ok(best.into_iter().map(|(_, row)| row).collect())
+    }
+
+    /// `POST /ns/{ns}/scalar-query`. `None` means the engine cannot run this
+    /// request (older engine, unsupported column type, unknown field, output
+    /// over its budget), so the caller keeps the paginated `/list` scan.
+    async fn scalar_query(
+        &self,
+        namespace: &str,
+        body: &Value,
+    ) -> Result<Option<Vec<Value>>, TurbopufferError> {
+        let name = encoded_namespace_segment(namespace);
+        match self
+            .post_json(&format!("/ns/{name}/scalar-query"), body)
+            .await
+        {
+            Ok(response) => response["rows"]
+                .as_array()
+                .cloned()
+                .map(Some)
+                .ok_or_else(|| TurbopufferError::Other("Search scalar-query omitted rows".into())),
+            Err(TurbopufferError::Response(response))
+                if matches!(response.status, 400 | 404 | 405 | 422) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Projected top-k through the native engine, with the list scan's null
+    /// placement: nulls first when ascending, last when descending (the
+    /// engine always sorts nulls last), ties by ascending id.
+    async fn native_order_rows(
+        &self,
+        namespace: &str,
+        field: &str,
+        descending: bool,
+        top_k: u32,
+        filters: Option<&Value>,
+        include_attributes: Option<&IncludeAttributes>,
+    ) -> Result<Option<Vec<QueryResult>>, TurbopufferError> {
+        if top_k > SCALAR_QUERY_LIMIT_MAX || matches!(field, "text" | "vectors") {
+            return Ok(None);
+        }
+        let filter = filters.map(turbolisp_to_sql).transpose()?;
+        let attributes: Vec<String> = match include_attribute_fields(include_attributes) {
+            Some(fields) => fields,
+            None => {
+                let info = self.namespace_info(namespace).await?;
+                info["schema"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|column| column["name"].as_str())
+                    .map(|name| decode_attr_name(name).into_owned())
+                    .collect()
+            }
+        };
+        if attributes.iter().any(|name| name == "text") {
+            return Ok(None);
+        }
+        let mut seen = HashSet::new();
+        let attributes: Vec<String> = attributes
+            .iter()
+            .filter(|name| {
+                !matches!(name.as_str(), "id" | "vector" | "vectors" | WIRE_ID_ATTR)
+                    && seen.insert(name.as_str())
+            })
+            .map(|name| encode_attr_name(name).into_owned())
+            .collect();
+        let sort = encode_attr_name(field).into_owned();
+        let request = |direction: &str, limit: u32, filter: Option<&str>| {
+            let mut body = json!({
+                "operation": "order_by",
+                "field": sort,
+                "direction": direction,
+                "limit": limit,
+                "attributes": attributes,
+            });
+            if let Some(filter) = filter {
+                body["filter"] = json!(filter);
+            }
+            body
+        };
+        let mut raw: Vec<Value>;
+        if descending || field == "id" {
+            let direction = if descending { "desc" } else { "asc" };
+            match self
+                .scalar_query(namespace, &request(direction, top_k, filter.as_deref()))
+                .await?
+            {
+                Some(rows) => raw = rows,
+                None => return Ok(None),
+            }
+        } else {
+            let column = format!("\"{}\"", sort.replace('"', "\"\""));
+            let combine = |predicate: String| match &filter {
+                Some(filter) => format!("({filter}) AND {predicate}"),
+                None => predicate,
+            };
+            let Some(nulls) = self
+                .scalar_query(
+                    namespace,
+                    &request("asc", top_k, Some(&combine(format!("{column} IS NULL")))),
+                )
+                .await?
+            else {
+                return Ok(None);
+            };
+            let remaining = top_k.saturating_sub(nulls.len() as u32);
+            raw = nulls;
+            if remaining > 0 {
+                let Some(rest) = self
+                    .scalar_query(
+                        namespace,
+                        &request(
+                            "asc",
+                            remaining,
+                            Some(&combine(format!("{column} IS NOT NULL"))),
+                        ),
+                    )
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                raw.extend(rest);
+            }
+        }
+        Ok(Some(
+            raw.iter()
+                .filter_map(|row| {
+                    let object = row.as_object()?;
+                    let id = SearchId::from_value(object.get("id")?)?;
+                    // Like `/list`, the engine reports unset values in an existing
+                    // column as null; keep them so both paths answer identically.
+                    let attributes = object
+                        .iter()
+                        .filter(|(name, _)| name.as_str() != "id")
+                        .map(|(name, value)| (decode_attr_name(name).into_owned(), value.clone()))
+                        .collect();
+                    Some(QueryResult {
+                        id: id.as_string(),
+                        numeric_id: matches!(id, SearchId::U64(_)),
+                        dist: None,
+                        attributes,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    /// Exact grouped counts through the native engine. Returns every key
+    /// tuple (nulls included); the caller orders and truncates.
+    async fn native_group_counts(
+        &self,
+        namespace: &str,
+        fields: &[&str],
+        filters: Option<&Value>,
+    ) -> Result<Option<Vec<(Vec<Value>, u64)>>, TurbopufferError> {
+        if fields
+            .iter()
+            .any(|field| matches!(*field, "text" | "vectors"))
+        {
+            return Ok(None);
+        }
+        let encoded: Vec<_> = fields
+            .iter()
+            .map(|field| encode_attr_name(field).into_owned())
+            .collect();
+        let mut body = json!({"operation": "grouped_count", "group_by": encoded});
+        if let Some(filter) = filters.map(turbolisp_to_sql).transpose()? {
+            body["filter"] = json!(filter);
+        }
+        let Some(rows) = self.scalar_query(namespace, &body).await? else {
+            return Ok(None);
+        };
+        rows.iter()
+            .map(|row| {
+                let count = row["count"].as_u64().ok_or_else(|| {
+                    TurbopufferError::Other("Search scalar-query group omitted count".into())
+                })?;
+                let keys = encoded
+                    .iter()
+                    .map(|name| match &row["keys"][name.as_str()] {
+                        value if value.is_array() || value.is_object() => {
+                            Err(Self::unsupported("non-scalar query attribute"))
+                        }
+                        value => Ok(value.clone()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((keys, count))
+            })
+            .collect::<Result<Vec<_>, TurbopufferError>>()
+            .map(Some)
     }
 
     async fn visit_query_pages(
@@ -1737,22 +1947,31 @@ impl HttpSearchClient {
         {
             return Err(Self::unsupported("aggregate_by group_by vector"));
         }
-        // A native facet is ordered by frequency and can truncate keys.
-        // Scanning keeps all key tuples, including missing (null) values.
-        let mut groups = HashMap::<String, (Vec<Value>, u64)>::new();
-        self.visit_query_pages(namespace, filters, |rows| {
-            for row in rows {
-                let keys = fields
-                    .iter()
-                    .map(|field| row.scalar_key(field))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let key = serde_json::to_string(&keys).expect("JSON values serialize");
-                groups.entry(key).or_insert((keys, 0)).1 += 1;
+        // A native facet is ordered by frequency and can truncate keys, so
+        // use the exact native grouped count, or else scan every page. Both
+        // keep all key tuples, including missing (null) values.
+        let mut groups: Vec<(Vec<Value>, u64)> = match self
+            .native_group_counts(namespace, &fields, filters)
+            .await?
+        {
+            Some(groups) => groups,
+            None => {
+                let mut groups = HashMap::<String, (Vec<Value>, u64)>::new();
+                self.visit_query_pages(namespace, filters, |rows| {
+                    for row in rows {
+                        let keys = fields
+                            .iter()
+                            .map(|field| row.scalar_key(field))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let key = serde_json::to_string(&keys).expect("JSON values serialize");
+                        groups.entry(key).or_insert((keys, 0)).1 += 1;
+                    }
+                    Ok(())
+                })
+                .await?;
+                groups.into_values().collect()
             }
-            Ok(())
-        })
-        .await?;
-        let mut groups: Vec<_> = groups.into_values().collect();
+        };
         groups.sort_unstable_by(|(a, _), (b, _)| {
             a.iter()
                 .zip(b)
@@ -2521,6 +2740,399 @@ mod tests {
             grouped,
             json!({"aggregation_groups":[{"group":null,"n":1},{"group":"x","n":2}],"billing":{}})
         );
+    }
+
+    /// Mock engine with `/scalar-query`; records every request body. Replies
+    /// come from `reply` (status, body) per request.
+    async fn spawn_scalar_server(
+        seen: Arc<Mutex<Vec<(String, Value)>>>,
+        reply: impl Fn(&Value) -> (u16, Value) + Send + Sync + 'static,
+    ) -> HttpSearchClient {
+        use axum::extract::Path as AxumPath;
+        use axum::http::StatusCode;
+        let reply = Arc::new(reply);
+        let seen_info = Arc::clone(&seen);
+        let app = Router::new()
+            .route(
+                "/ns/{ns}/scalar-query",
+                post(
+                    move |AxumPath(ns): AxumPath<String>, Json(body): Json<Value>| {
+                        let (status, response) = reply(&body);
+                        seen.lock().unwrap().push((ns, body));
+                        async move { (StatusCode::from_u16(status).unwrap(), Json(response)) }
+                    },
+                ),
+            )
+            .route(
+                "/ns/{ns}",
+                get(move |AxumPath(ns): AxumPath<String>| {
+                    seen_info.lock().unwrap().push((ns, json!("info")));
+                    async {
+                        Json(json!({"schema": [
+                            {"name": "id", "data_type": "Utf8"},
+                            {"name": "score", "data_type": "Int64"},
+                            {"name": "hlenc_my_2dbool", "data_type": "Boolean"},
+                        ]}))
+                    }
+                }),
+            );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        HttpSearchClient::new(None, &format!("http://{address}"))
+    }
+
+    fn scalar_requests(seen: &Mutex<Vec<(String, Value)>>) -> Vec<Value> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, body)| body.is_object())
+            .map(|(_, body)| body.clone())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn order_by_descending_uses_scalar_query_with_projection_and_filter() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |_| {
+            (
+                200,
+                json!({"rows": [
+                    {"id": 7, "hlenc_my_2dbool": true, "score": 9},
+                    {"id": 2, "hlenc_my_2dbool": null, "score": 9},
+                ]}),
+            )
+        })
+        .await;
+        let filter = json!(["my-bool", "Eq", true]);
+        let rows = client
+            .ranked_query(
+                "orders",
+                &json!(["score", "desc"]),
+                2,
+                Some(&filter),
+                Some(&IncludeAttributes::Fields(vec![
+                    "score".into(),
+                    "my-bool".into(),
+                    "score".into(),
+                    "id".into(),
+                ])),
+            )
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(
+            rows.into_iter().map(wire_row).collect::<Vec<_>>(),
+            vec![
+                json!({"id": 7, "score": 9, "my-bool": true}),
+                // Unset values in an existing column stay null, as in `/list`.
+                json!({"id": 2, "score": 9, "my-bool": null}),
+            ]
+        );
+        assert_eq!(
+            scalar_requests(&seen),
+            vec![json!({
+                "operation": "order_by",
+                "field": "score",
+                "direction": "desc",
+                "limit": 2,
+                "attributes": ["score", "hlenc_my_2dbool"],
+                "filter": "hlenc_my_2dbool = true",
+            })]
+        );
+        assert_eq!(seen.lock().unwrap()[0].0, "orders");
+    }
+
+    #[tokio::test]
+    async fn order_by_ascending_puts_nulls_first_then_ties_by_id() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |request| {
+            let filter = request["filter"].as_str().unwrap_or_default();
+            if filter.ends_with("IS NULL") {
+                (200, json!({"rows": [{"id": "a"}, {"id": "b"}]}))
+            } else {
+                (200, json!({"rows": [{"id": "z", "score": 1}]}))
+            }
+        })
+        .await;
+        let filter = json!(["active", "Eq", true]);
+        let rows = client
+            .ranked_query(
+                "ns",
+                &json!(["score", "asc"]),
+                3,
+                Some(&filter),
+                Some(&IncludeAttributes::Fields(vec!["score".into()])),
+            )
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(
+            rows.into_iter().map(wire_row).collect::<Vec<_>>(),
+            vec![
+                json!({"id": "a"}),
+                json!({"id": "b"}),
+                json!({"id": "z", "score": 1})
+            ]
+        );
+        let requests = scalar_requests(&seen);
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0]["filter"],
+            "(active = true) AND \"score\" IS NULL"
+        );
+        assert_eq!(requests[0]["limit"], 3);
+        assert_eq!(
+            requests[1]["filter"],
+            "(active = true) AND \"score\" IS NOT NULL"
+        );
+        // Only the remainder is requested after the null rows.
+        assert_eq!(requests[1]["limit"], 1);
+        assert_eq!(requests[1]["direction"], "asc");
+    }
+
+    #[tokio::test]
+    async fn order_by_ascending_skips_the_remainder_when_nulls_fill_top_k() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |_| {
+            (200, json!({"rows": [{"id": 1}, {"id": 2}]}))
+        })
+        .await;
+        let rows = client
+            .ranked_query(
+                "ns",
+                &json!(["score", "asc"]),
+                2,
+                None,
+                Some(&IncludeAttributes::All(false)),
+            )
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(rows.len(), 2);
+        let requests = scalar_requests(&seen);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["filter"], "\"score\" IS NULL");
+        assert_eq!(requests[0]["attributes"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn order_by_default_projection_uses_namespace_schema() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |_| {
+            (200, json!({"rows": [{"id": 5, "score": 3}]}))
+        })
+        .await;
+        let rows = client
+            .ranked_query("ns", &json!(["id", "asc"]), 5, None, None)
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(
+            rows.into_iter().map(wire_row).collect::<Vec<_>>(),
+            vec![json!({"id": 5, "score": 3})]
+        );
+        // id ordering has no nulls, so a single ascending request is enough.
+        assert_eq!(
+            scalar_requests(&seen),
+            vec![json!({
+                "operation": "order_by", "field": "id", "direction": "asc", "limit": 5,
+                "attributes": ["score", "hlenc_my_2dbool"],
+            })]
+        );
+    }
+
+    #[tokio::test]
+    async fn order_by_empty_namespace_returns_no_rows() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(seen, |_| (200, json!({"rows": []}))).await;
+        for direction in ["asc", "desc"] {
+            let rows = client
+                .ranked_query(
+                    "empty",
+                    &json!(["score", direction]),
+                    10,
+                    None,
+                    Some(&IncludeAttributes::All(false)),
+                )
+                .await
+                .unwrap()
+                .rows;
+            assert!(rows.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn order_by_falls_back_to_list_scan_when_scalar_query_is_unavailable() {
+        for status in [400, 404, 405] {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let app_seen = Arc::clone(&seen);
+            let client =
+                spawn_scalar_server(app_seen, move |_| (status, json!({"error": "unsupported"})))
+                    .await;
+            // The mock has no /list route, so the fallback scan 404s: that
+            // proves the scan ran, and the original error is not masked.
+            let error = client
+                .ranked_query("ns", &json!(["score", "desc"]), 3, None, None)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, TurbopufferError::Response(r) if r.status == 404),
+                "{error:?}"
+            );
+            assert!(!scalar_requests(&seen).is_empty());
+        }
+        // Server errors are surfaced rather than silently rescanned.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(seen, |_| (500, json!({"error": "boom"}))).await;
+        let error = client
+            .ranked_query("ns", &json!(["score", "desc"]), 3, None, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, TurbopufferError::Response(r) if r.status == 500));
+    }
+
+    #[tokio::test]
+    async fn order_by_beyond_scalar_query_limit_or_on_text_scans_instead() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |_| (200, json!({"rows": []}))).await;
+        for (field, top_k) in [("score", 10_001), ("text", 5)] {
+            let _ = client
+                .ranked_query(
+                    "ns",
+                    &json!([field, "asc"]),
+                    top_k,
+                    None,
+                    Some(&IncludeAttributes::All(false)),
+                )
+                .await;
+        }
+        assert!(scalar_requests(&seen).is_empty());
+    }
+
+    #[tokio::test]
+    async fn grouped_count_single_key_uses_scalar_query_and_keeps_null_first_order() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |_| {
+            (
+                200,
+                json!({"rows": [
+                    {"keys": {"hlenc_my_2dbool": false}, "count": 3},
+                    {"keys": {"hlenc_my_2dbool": true}, "count": 4},
+                    {"keys": {"hlenc_my_2dbool": null}, "count": 1},
+                ]}),
+            )
+        })
+        .await;
+        let filter = json!(["score", "Gte", 10]);
+        let response = client
+            .aggregate(
+                "ns",
+                &json!({
+                    "aggregate_by": {"n": ["Count"]}, "group_by": ["my-bool"],
+                    "filters": filter, "top_k": 2,
+                }),
+            )
+            .await
+            .unwrap();
+        // Nulls sort first and top_k truncates after ordering, as in the scan.
+        assert_eq!(
+            response,
+            json!({"aggregation_groups": [
+                {"my-bool": null, "n": 1}, {"my-bool": false, "n": 3}
+            ], "billing": {}})
+        );
+        assert_eq!(
+            scalar_requests(&seen),
+            vec![json!({
+                "operation": "grouped_count",
+                "group_by": ["hlenc_my_2dbool"],
+                "filter": "score >= 10",
+            })]
+        );
+    }
+
+    #[tokio::test]
+    async fn grouped_count_multi_key_maps_every_key_and_aggregate_name() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |_| {
+            (
+                200,
+                json!({"rows": [
+                    {"keys": {"b": 2, "a": "y"}, "count": 5},
+                    {"keys": {"b": 1, "a": "y"}, "count": 2},
+                    {"keys": {"b": null, "a": "x"}, "count": 7},
+                    {"keys": {"b": 1, "a": "x"}, "count": 1},
+                ]}),
+            )
+        })
+        .await;
+        let response = client
+            .aggregate(
+                "ns",
+                &json!({"aggregate_by": {"n": ["Count", "id"], "m": ["Count"]}, "group_by": ["a", "b"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            response["aggregation_groups"],
+            json!([
+                {"a": "x", "b": null, "n": 7, "m": 7},
+                {"a": "x", "b": 1, "n": 1, "m": 1},
+                {"a": "y", "b": 1, "n": 2, "m": 2},
+                {"a": "y", "b": 2, "n": 5, "m": 5},
+            ])
+        );
+        assert_eq!(
+            scalar_requests(&seen),
+            vec![json!({"operation": "grouped_count", "group_by": ["a", "b"]})]
+        );
+    }
+
+    #[tokio::test]
+    async fn grouped_count_empty_result_and_fallback() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |_| (200, json!({"rows": []}))).await;
+        let response = client
+            .aggregate(
+                "ns",
+                &json!({"aggregate_by": {"n": ["Count"]}, "group_by": ["a", "b"]}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response, json!({"aggregation_groups": [], "billing": {}}));
+
+        // A 400 (unknown column, over budget) falls back to the list scan.
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client =
+            spawn_scalar_server(Arc::clone(&seen), |_| (400, json!({"error": "bad"}))).await;
+        let error = client
+            .aggregate(
+                "ns",
+                &json!({"aggregate_by": {"n": ["Count"]}, "group_by": ["a"]}),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, TurbopufferError::Response(r) if r.status == 404));
+        assert_eq!(scalar_requests(&seen).len(), 1);
+    }
+
+    #[tokio::test]
+    async fn scalar_query_encodes_expanded_namespace_paths() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = spawn_scalar_server(Arc::clone(&seen), |_| (200, json!({"rows": []}))).await;
+        let prefix = "tpufbench_Cohere.1M-v3_";
+        let long = format!("{prefix}{}", "A".repeat(128 - prefix.len()));
+        for namespace in [long.as_str(), "a.b-C_d"] {
+            client
+                .aggregate(
+                    namespace,
+                    &json!({"aggregate_by": {"n": ["Count"]}, "group_by": ["a"]}),
+                )
+                .await
+                .unwrap();
+            assert_eq!(seen.lock().unwrap().last().unwrap().0, namespace);
+        }
     }
 
     #[tokio::test]
