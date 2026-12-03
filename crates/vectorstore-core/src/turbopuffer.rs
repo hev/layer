@@ -4951,7 +4951,7 @@ impl TurbopufferClient for MockTurbopufferClient {
                 .and_then(Value::as_f64)
                 .unwrap_or(60.0);
             return Ok(serde_json::json!({
-                "rows": rrf_fuse(&results, rank_constant),
+                "rows": rrf_fuse(&results, rank_constant, &vec![1.0; results.len()]),
                 "billing": {},
                 "performance": {},
             }));
@@ -5803,28 +5803,31 @@ pub const UPSERTED_AT_ATTR: &str = "_hevlayer_upserted_at";
 /// Collision-resistant row revision shared by gateway and Function writers.
 pub const WRITE_REVISION_ATTR: &str = "_hevlayer_write_revision";
 
-/// Deterministic per-id pseudo-score used by the mock's `ranked_query` so
-/// score-band pagination tests can assert behavior without a real ranker.
-/// Reciprocal rank fusion over per-leg mock query bodies: each row scores
-/// `Σ 1/(rank_constant + rank)` across the legs that returned it (rank is
+/// Reciprocal rank fusion over per-leg query bodies: each row scores
+/// `Σ weight/(rank_constant + rank)` across the legs that returned it (rank is
 /// 1-based within a leg). Returns fused rows sorted by `$score` descending
 /// with `id` as tiebreaker, mirroring upstream's fused multi-query response.
-fn rrf_fuse(leg_bodies: &[Value], rank_constant: f64) -> Vec<Value> {
-    let mut scores: HashMap<String, (f64, Value)> = HashMap::new();
-    for body in leg_bodies {
+pub(crate) fn rrf_fuse(leg_bodies: &[Value], rank_constant: f64, weights: &[f64]) -> Vec<Value> {
+    let mut scores = HashMap::<(String, bool), (f64, Value)>::new();
+    for (body, weight) in leg_bodies.iter().zip(weights) {
+        if *weight == 0.0 {
+            continue;
+        }
+        let mut seen = std::collections::HashSet::new();
         let rows = body.get("rows").and_then(Value::as_array);
         for (rank, row) in rows.into_iter().flatten().enumerate() {
-            let Some(id) = row.get("id").and_then(Value::as_str) else {
+            let Some(id) = row.get("id").and_then(crate::models::id_from_wire) else {
                 continue;
             };
-            let contribution = 1.0 / (rank_constant + (rank as f64) + 1.0);
-            let entry = scores
-                .entry(id.to_string())
-                .or_insert_with(|| (0.0, row.clone()));
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let contribution = weight / (rank_constant + (rank as f64) + 1.0);
+            let entry = scores.entry(id).or_insert_with(|| (0.0, row.clone()));
             entry.0 += contribution;
         }
     }
-    let mut fused: Vec<(String, f64, Value)> = scores
+    let mut fused: Vec<_> = scores
         .into_iter()
         .map(|(id, (score, row))| (id, score, row))
         .collect();
@@ -5846,6 +5849,8 @@ fn rrf_fuse(leg_bodies: &[Value], rank_constant: f64) -> Vec<Value> {
         .collect()
 }
 
+/// Deterministic per-id pseudo-score used by the mock's `ranked_query` so
+/// score-band pagination tests can assert behavior without a real ranker.
 pub(crate) fn mock_score(id: &str) -> f64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();

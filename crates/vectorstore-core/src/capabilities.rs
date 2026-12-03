@@ -596,13 +596,10 @@ mod tests {
     async fn adapter_rejections_follow_the_declared_features_without_network() {
         let search = HttpSearchClient::new(None, "http://127.0.0.1:1");
         assert_eq!(search.capabilities().kind, SEARCH_CAPABILITIES.kind);
-        let error = search
-            .multi_ranked_query("unused", &[], None)
-            .await
-            .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("UnsupportedByStore: search: multi_query"));
+        assert!(search
+            .capabilities()
+            .require(WireFeature::MultiQuery)
+            .is_ok());
         let response = search
             .passthrough("GET", "/v1/namespaces/unused/schema", None, None)
             .await

@@ -20,7 +20,7 @@ fn search_coverage(feature: crate::capabilities::WireFeature) -> crate::capabili
                 DeleteIds | Fetch | Dense | Fts | Hybrid | Projection
                 | ScalarFilters | ArrayFilters | MultiVector | OrderedScan | Facet
                 | DeleteByFilter | ImportArrow | Warm | NearestToId | Temporal | LegBreakdown
-                | Collapse | Auto | Threads => Coverage::supported(),
+                | Collapse | Auto | Threads | MultiQuery => Coverage::supported(),
                 UpsertRows | UpsertColumns => Coverage::approximate(
                     "Requires vector, vectors, or text; reserved attributes are omitted.",
                 ),
@@ -221,12 +221,13 @@ impl TurbopufferClient for MockSearchClient {
 
     async fn multi_ranked_query(
         &self,
-        _namespace: &str,
-        _legs: &[Value],
-        _rerank_by: Option<&Value>,
+        namespace: &str,
+        legs: &[Value],
+        rerank_by: Option<&Value>,
     ) -> Result<Value, TurbopufferError> {
-        self.capabilities()
-            .unimplemented(crate::capabilities::WireFeature::MultiQuery)
+        self.inner
+            .multi_ranked_query(namespace, legs, rerank_by)
+            .await
     }
 
     async fn fetch(
@@ -468,8 +469,36 @@ impl TurbopufferClient for HttpSearchClient {
         method: &str,
         path: &str,
         query: Option<&str>,
-        _body: Option<Value>,
+        body: Option<Value>,
     ) -> Result<TurbopufferPassthroughResponse, TurbopufferError> {
+        // The SDK's stainless_overload parameter is a client-side hint.
+        // Search receives only the translated legs, never the wire query string.
+        if let Some(body) = body.filter(|body| body.get("queries").is_some()) {
+            if let Some(namespace) = path
+                .strip_prefix("/v2/namespaces/")
+                .and_then(|tail| tail.strip_suffix("/query"))
+                .filter(|name| method == "POST" && !name.is_empty() && !name.contains('/'))
+            {
+                let namespace = percent_encoding::percent_decode_str(namespace).decode_utf8_lossy();
+                let response = async {
+                    let legs = body["queries"]
+                        .as_array()
+                        .ok_or_else(|| invalid_multi_query("queries must be an array"))?;
+                    self.execute_multi_query(&namespace, legs, body.get("rerank_by"), Some(&body))
+                        .await
+                }
+                .await;
+                return match response {
+                    Ok(body) => Ok(TurbopufferPassthroughResponse {
+                        status: 200,
+                        content_type: Some("application/json".to_owned()),
+                        body: serde_json::to_vec(&body).expect("JSON value serializes"),
+                    }),
+                    Err(TurbopufferError::Response(response)) => Ok(response),
+                    Err(error) => Err(error),
+                };
+            }
+        }
         if method == "GET" {
             let response = match path {
                 "/v1/namespaces" => Some(self.namespace_page(query).await),
@@ -857,12 +886,12 @@ impl TurbopufferClient for HttpSearchClient {
 
     async fn multi_ranked_query(
         &self,
-        _namespace: &str,
-        _legs: &[Value],
-        _rerank_by: Option<&Value>,
+        namespace: &str,
+        legs: &[Value],
+        rerank_by: Option<&Value>,
     ) -> Result<Value, TurbopufferError> {
-        self.capabilities()
-            .unimplemented(crate::capabilities::WireFeature::MultiQuery)
+        self.execute_multi_query(namespace, legs, rerank_by, None)
+            .await
     }
 
     async fn fetch(
@@ -1091,6 +1120,145 @@ async fn raw_response(
         content_type,
         body,
     })
+}
+
+fn invalid_multi_query(message: &str) -> TurbopufferError {
+    TurbopufferError::from_status(
+        reqwest::StatusCode::BAD_REQUEST,
+        &json!({"error": message}).to_string(),
+    )
+}
+
+fn multi_query_limit(body: &Value, default: u32) -> Result<u32, TurbopufferError> {
+    body.get("top_k")
+        .or_else(|| body.get("limit"))
+        .map_or(Ok(default), |value| {
+            value
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .filter(|value| *value > 0)
+                .ok_or_else(|| invalid_multi_query("top_k/limit must be a positive u32"))
+        })
+}
+
+fn multi_query_projection(body: &Value) -> Result<Option<IncludeAttributes>, TurbopufferError> {
+    body.get("include_attributes")
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|_| invalid_multi_query("invalid include_attributes"))
+        })
+        .transpose()
+}
+
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RrfOptions {
+    rank_constant: Option<u32>,
+    weights: Option<Vec<f64>>,
+}
+
+fn parse_rrf(rerank_by: &Value, legs: usize) -> Result<(f64, Vec<f64>), TurbopufferError> {
+    let invalid = || invalid_multi_query("rerank_by must be RRF with valid options");
+    let rank = rerank_by.as_array().ok_or_else(invalid)?;
+    let options: RrfOptions = match rank.as_slice() {
+        [op] if op == "RRF" => RrfOptions::default(),
+        [op, options] if op == "RRF" && options.is_object() => {
+            serde_json::from_value(options.clone()).map_err(|_| invalid())?
+        }
+        _ => return Err(invalid()),
+    };
+    let weights = options.weights.unwrap_or_else(|| vec![1.0; legs]);
+    if weights.len() != legs
+        || weights.iter().any(|weight| *weight < 0.0)
+        || weights.iter().all(|weight| *weight == 0.0)
+    {
+        return Err(invalid_multi_query(
+            "RRF requires one non-negative weight per leg and at least one positive weight",
+        ));
+    }
+    Ok((f64::from(options.rank_constant.unwrap_or(60)), weights))
+}
+
+impl HttpSearchClient {
+    async fn execute_multi_query(
+        &self,
+        namespace: &str,
+        legs: &[Value],
+        rerank_by: Option<&Value>,
+        body: Option<&Value>,
+    ) -> Result<Value, TurbopufferError> {
+        if !(2..=16).contains(&legs.len()) {
+            return Err(invalid_multi_query("multi-query requires 2..16 legs"));
+        }
+        let rrf = rerank_by
+            .map(|rank| parse_rrf(rank, legs.len()))
+            .transpose()?;
+        let projection = body.map(multi_query_projection).transpose()?.flatten();
+        let legs = legs
+            .iter()
+            .map(|leg| {
+                let rank = leg
+                    .get("rank_by")
+                    .ok_or_else(|| invalid_multi_query("every query leg needs rank_by"))?;
+                let limit = multi_query_limit(leg, 10)?;
+                let include = if rrf.is_some() {
+                    projection.clone()
+                } else {
+                    multi_query_projection(leg)?
+                };
+                Ok((rank, limit, leg.get("filters"), include))
+            })
+            .collect::<Result<Vec<_>, TurbopufferError>>()?;
+        let default_limit = legs.iter().map(|leg| leg.1).max().unwrap_or(10);
+        let result_limit = body.map_or(Ok(default_limit), |body| {
+            multi_query_limit(body, default_limit)
+        })?;
+
+        let outcomes =
+            futures::future::try_join_all(legs.iter().map(|(rank, limit, filters, include)| {
+                self.ranked_query(namespace, rank, *limit, *filters, include.as_ref())
+            }))
+            .await?;
+
+        let mut billing = serde_json::Map::new();
+        for outcome in &outcomes {
+            if let Some(fields) = outcome.billing.as_ref().and_then(Value::as_object) {
+                for (key, value) in fields {
+                    if let Some(count) = value.as_u64() {
+                        let total = billing.get(key).and_then(Value::as_u64).unwrap_or(0);
+                        billing.insert(key.clone(), json!(total.saturating_add(count)));
+                    }
+                }
+            }
+        }
+        let results: Vec<Value> = outcomes
+            .into_iter()
+            .map(|outcome| {
+                let rows: Vec<Value> = outcome
+                    .rows
+                    .into_iter()
+                    .map(|result| {
+                        let id = result.wire_id();
+                        let mut row: serde_json::Map<String, Value> =
+                            result.attributes.into_iter().collect();
+                        if let Some(dist) = result.dist {
+                            row.insert("$dist".to_owned(), json!(dist));
+                        }
+                        row.insert("id".to_owned(), id);
+                        Value::Object(row)
+                    })
+                    .collect();
+                json!({"rows": rows})
+            })
+            .collect();
+        if let Some((rank_constant, weights)) = rrf {
+            let mut rows = crate::turbopuffer::rrf_fuse(&results, rank_constant, &weights);
+            rows.truncate(result_limit as usize);
+            Ok(json!({"rows": rows, "billing": billing}))
+        } else {
+            Ok(json!({"results": results, "billing": billing}))
+        }
+    }
 }
 
 fn billing_from_body(body: &Value) -> Option<Value> {
@@ -1652,6 +1820,98 @@ mod tests {
         assert_eq!(row["vectors"], json!([[0.1, 0.2], [0.3, 0.4]]));
         assert_eq!(row["attributes"]["kind"], "shot");
         assert!(row["attributes"].get("vectors").is_none());
+    }
+
+    #[tokio::test]
+    async fn multi_ranked_query_runs_projected_legs_and_fuses_typed_ids() {
+        let app = Router::new().route(
+            "/ns/demo/query",
+            post(|Json(body): Json<Value>| async move {
+                let rows = if body.get("vector").is_some() {
+                    assert_eq!(body["k"], 2);
+                    assert_eq!(body["filter"], "section = 'warnings'");
+                    vec![json!("1"), json!(1)]
+                } else {
+                    assert_eq!(body["k"], 1);
+                    assert_eq!(body["text"], "example");
+                    vec![json!(1)]
+                };
+                let results: Vec<_> = rows.into_iter().map(|id| {
+                    json!({"id": id, "score": 1.0, "attributes": {"section": "warnings", "extra": true}})
+                }).collect();
+                Json(json!({"results": results, "billing": {"queried_bytes": 5}}))
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpSearchClient::new(None, &format!("http://{address}"));
+        let legs = [
+            json!({"rank_by": ["vector", "ANN", [1.0]], "top_k": 2,
+                "filters": ["section", "Eq", "warnings"], "include_attributes": ["section"]}),
+            json!({"rank_by": ["text", "BM25", "example"], "limit": 1, "include_attributes": false}),
+        ];
+        let result = client
+            .multi_ranked_query("demo", &legs, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            result,
+            json!({
+                "results": [
+                    {"rows": [
+                        {"id": "1", "$dist": 1.0, "section": "warnings"},
+                        {"id": 1, "$dist": 1.0, "section": "warnings"},
+                    ]},
+                    {"rows": [{"id": 1, "$dist": 1.0}]},
+                ],
+                "billing": {"queried_bytes": 10},
+            })
+        );
+
+        let result = client
+            .multi_ranked_query("demo", &legs, Some(&json!(["RRF"])))
+            .await
+            .unwrap();
+        assert_eq!(result["rows"][0]["id"], 1);
+        assert_eq!(result["rows"][1]["id"], "1");
+        assert_eq!(result["rows"][0]["$score"], json!(1.0 / 62.0 + 1.0 / 61.0));
+        assert!(result["rows"][0].get("$dist").is_none());
+
+        let body = json!({
+            "queries": legs,
+            "rerank_by": ["RRF", {"rank_constant": 10, "weights": [10, 0.01]}],
+            "top_k": 1,
+            "include_attributes": ["section"],
+        });
+        let response = client
+            .passthrough("POST", "/v2/namespaces/demo/query", None, Some(body))
+            .await
+            .unwrap();
+        assert_eq!(response.status, 200);
+        let mut result: Value = serde_json::from_slice(&response.body).unwrap();
+        let score = result["rows"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("$score")
+            .unwrap()
+            .as_f64()
+            .unwrap();
+        assert!((score - 10.0 / 11.0).abs() < 1e-12);
+        assert_eq!(
+            result,
+            json!({
+                "rows": [{"id": "1", "section": "warnings"}],
+                "billing": {"queried_bytes": 10},
+            })
+        );
+    }
+
+    #[test]
+    fn rrf_rejects_weights_that_do_not_match_the_legs() {
+        for weights in [json!([1]), json!([1, -1]), json!([0, 0])] {
+            assert!(parse_rrf(&json!(["RRF", {"weights": weights}]), 2).is_err());
+        }
     }
 
     #[tokio::test]
