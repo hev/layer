@@ -61,6 +61,8 @@ fn search_coverage(feature: crate::capabilities::WireFeature) -> crate::capabili
 
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -82,10 +84,107 @@ use crate::turbopuffer::{
 pub struct HttpSearchClient {
     client: reqwest::Client,
     base_url: String,
+    fts: Arc<FtsIndexTracker>,
+    fts_build_timeout: Duration,
 }
 
 const SEARCH_SCAN_PAGE_SIZE_MAX: u32 = 500;
 const NAMESPACE_METADATA_CONCURRENCY: usize = 16;
+const FTS_INDEX_BUILD_TIMEOUT: Duration = Duration::from_secs(120);
+const FTS_POLL_INITIAL_DELAY: Duration = Duration::from_millis(25);
+const FTS_POLL_MAX_DELAY: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct FtsIndexState {
+    write_gen: u64,
+    indexed_gen: Option<u64>,
+}
+
+#[derive(Default)]
+struct NamespaceFtsEntry {
+    build_lock: tokio::sync::Mutex<()>,
+    state: StdMutex<FtsIndexState>,
+}
+
+impl NamespaceFtsEntry {
+    fn is_clean(&self) -> bool {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.indexed_gen == Some(state.write_gen)
+    }
+
+    fn write_gen(&self) -> u64 {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.write_gen
+    }
+
+    fn mark_dirty(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.write_gen = state.write_gen.saturating_add(1);
+    }
+
+    fn mark_indexed(&self, generation: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.indexed_gen = Some(generation);
+    }
+}
+
+#[derive(Default)]
+struct FtsIndexTracker {
+    namespaces: StdMutex<HashMap<String, Arc<NamespaceFtsEntry>>>,
+}
+
+impl FtsIndexTracker {
+    fn entry(&self, namespace: &str) -> Arc<NamespaceFtsEntry> {
+        let mut guard = self.namespaces.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            guard
+                .entry(namespace.to_owned())
+                .or_insert_with(|| Arc::new(NamespaceFtsEntry::default())),
+        )
+    }
+
+    fn is_clean(&self, namespace: &str) -> bool {
+        let guard = self.namespaces.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(namespace).is_some_and(|entry| entry.is_clean())
+    }
+
+    fn mark_dirty(&self, namespace: &str) {
+        self.entry(namespace).mark_dirty();
+    }
+
+    fn remove(&self, namespace: &str) {
+        let mut guard = self.namespaces.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(namespace);
+    }
+}
+
+/// Encode a single path segment for `hev/search` routes (`/ns/{namespace}/...`).
+/// Valid Turbopuffer / `hev/search` namespaces (`1..=128` ASCII `[A-Za-z0-9._-]`,
+/// excluding `.` and `..`) pass through unchanged; dot-traversal segments and
+/// reserved/control characters are percent-encoded so they cannot alter URL
+/// path resolution before reaching `hev/search` validation.
+fn encoded_namespace_segment(namespace: &str) -> String {
+    if matches!(namespace, "." | "..") {
+        return percent_encoding::utf8_percent_encode(
+            namespace,
+            percent_encoding::NON_ALPHANUMERIC,
+        )
+        .to_string();
+    }
+    const SEGMENT_SET: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'#')
+        .add(b'%')
+        .add(b'/')
+        .add(b'<')
+        .add(b'>')
+        .add(b'?')
+        .add(b'`')
+        .add(b'{')
+        .add(b'}');
+    percent_encoding::utf8_percent_encode(namespace, SEGMENT_SET).to_string()
+}
 
 /// Carries a validated wire ID through the string-keyed portable write plan.
 /// Search consumes this field before sending attributes to the engine.
@@ -296,7 +395,15 @@ impl HttpSearchClient {
         Self {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
+            fts: Arc::new(FtsIndexTracker::default()),
+            fts_build_timeout: FTS_INDEX_BUILD_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    fn with_fts_build_timeout(mut self, timeout: Duration) -> Self {
+        self.fts_build_timeout = timeout;
+        self
     }
 
     fn unsupported(method: &str) -> TurbopufferError {
@@ -327,9 +434,115 @@ impl HttpSearchClient {
     }
 
     async fn namespace_info(&self, namespace: &str) -> Result<Value, TurbopufferError> {
-        let name =
-            percent_encoding::utf8_percent_encode(namespace, percent_encoding::NON_ALPHANUMERIC);
+        let name = encoded_namespace_segment(namespace);
         self.get_json(&format!("/ns/{name}")).await
+    }
+
+    /// Ensure the native `hev/search` FTS index (`POST /ns/{ns}/fts-index`) is
+    /// built and ready for `namespace` before executing a BM25 or HybridText
+    /// query. Concurrent callers on the same namespace coalesce behind a
+    /// per-namespace lock, and clean namespaces return without any HTTP call.
+    async fn ensure_fts_index(&self, namespace: &str) -> Result<(), TurbopufferError> {
+        if self.fts.is_clean(namespace) {
+            return Ok(());
+        }
+        let entry = self.fts.entry(namespace);
+        let _guard = entry.build_lock.lock().await;
+        if entry.is_clean() {
+            return Ok(());
+        }
+        let target_gen = entry.write_gen();
+        if target_gen == 0 {
+            match self.namespace_info(namespace).await {
+                Ok(info) => match info.get("has_fts_index") {
+                    Some(Value::Bool(true)) | None => {
+                        entry.mark_indexed(target_gen);
+                        return Ok(());
+                    }
+                    Some(Value::Bool(false))
+                        if info.get("row_count").and_then(Value::as_u64) == Some(0) =>
+                    {
+                        return Ok(());
+                    }
+                    _ => {}
+                },
+                Err(TurbopufferError::Response(response)) if response.status == 404 => {
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            }
+        }
+
+        let name = encoded_namespace_segment(namespace);
+        let accepted = match self
+            .post_json(&format!("/ns/{name}/fts-index"), &json!({}))
+            .await
+        {
+            Ok(body) => body,
+            Err(TurbopufferError::Response(response)) if response.status == 404 => {
+                return Ok(());
+            }
+            Err(TurbopufferError::Response(response))
+                if response.status == 400
+                    && String::from_utf8_lossy(&response.body)
+                        .contains("no data has been upserted yet") =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if let Some(operation_id) = accepted.get("operation_id").and_then(Value::as_str) {
+            self.wait_for_operation(namespace, operation_id).await?;
+        }
+        entry.mark_indexed(target_gen);
+        Ok(())
+    }
+
+    async fn wait_for_operation(
+        &self,
+        namespace: &str,
+        operation_id: &str,
+    ) -> Result<(), TurbopufferError> {
+        let deadline = Instant::now() + self.fts_build_timeout;
+        let op_seg = encoded_namespace_segment(operation_id);
+        let mut delay = FTS_POLL_INITIAL_DELAY;
+        loop {
+            match self.get_json(&format!("/operations/{op_seg}")).await {
+                Ok(status) => match status.get("status").and_then(Value::as_str) {
+                    Some("succeeded") => return Ok(()),
+                    Some("running") => {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            return Err(TurbopufferError::Other(format!(
+                                "Search FTS index build timed out after {:?} for namespace {namespace}",
+                                self.fts_build_timeout
+                            )));
+                        }
+                        let remaining = deadline.saturating_duration_since(now);
+                        tokio::time::sleep(delay.min(remaining)).await;
+                        delay = (delay * 2).min(FTS_POLL_MAX_DELAY);
+                    }
+                    other => {
+                        let detail = status
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("unknown error");
+                        return Err(TurbopufferError::Other(format!(
+                            "Search FTS index build failed for namespace {namespace} (status={other:?}): {detail}"
+                        )));
+                    }
+                },
+                Err(TurbopufferError::Response(response)) if response.status == 404 => {
+                    if let Ok(info) = self.namespace_info(namespace).await {
+                        if info.get("has_fts_index") == Some(&Value::Bool(true)) {
+                            return Ok(());
+                        }
+                    }
+                    return Err(TurbopufferError::Response(response));
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     async fn namespace_page(&self, query: Option<&str>) -> Result<Value, TurbopufferError> {
@@ -431,7 +644,8 @@ impl HttpSearchClient {
         limit: usize,
         filter: Option<&str>,
     ) -> Result<SearchListPage, TurbopufferError> {
-        let mut url = reqwest::Url::parse(&format!("{}/ns/{namespace}/list", self.base_url))
+        let name = encoded_namespace_segment(namespace);
+        let mut url = reqwest::Url::parse(&format!("{}/ns/{name}/list", self.base_url))
             .map_err(|e| TurbopufferError::Other(e.to_string()))?;
         {
             let mut query = url.query_pairs_mut();
@@ -538,23 +752,24 @@ impl TurbopufferClient for HttpSearchClient {
     ) -> Result<TurbopufferPassthroughResponse, TurbopufferError> {
         self.capabilities()
             .require(crate::capabilities::WireFeature::NamespaceCrud)?;
+        let name = encoded_namespace_segment(namespace);
         let resp = self
             .client
-            .delete(format!("{}/ns/{namespace}", self.base_url))
+            .delete(format!("{}/ns/{name}", self.base_url))
             .send()
             .await
             .map_err(|e| TurbopufferError::Other(e.to_string()))?;
-        raw_response(resp).await
+        let response = raw_response(resp).await?;
+        self.fts.remove(namespace);
+        Ok(response)
     }
 
     async fn hint_cache_warm(&self, namespace: &str) -> Result<(), TurbopufferError> {
         self.capabilities()
             .require(crate::capabilities::WireFeature::Warm)?;
-        self.post_json(
-            &format!("/ns/{namespace}/warmup"),
-            &json!({ "queries": [] }),
-        )
-        .await?;
+        let name = encoded_namespace_segment(namespace);
+        self.post_json(&format!("/ns/{name}/warmup"), &json!({ "queries": [] }))
+            .await?;
         Ok(())
     }
 
@@ -631,13 +846,20 @@ impl TurbopufferClient for HttpSearchClient {
                 Ok(Value::Object(row))
             })
             .collect::<Result<Vec<_>, TurbopufferError>>()?;
+        let has_text = docs
+            .iter()
+            .any(|doc| doc.attributes.get("text").and_then(Value::as_str).is_some());
         let mut request = json!({ "rows": rows });
         if let Some(metric) = distance_metric {
             request["distance_metric"] = json!(metric);
         }
+        let name = encoded_namespace_segment(namespace);
         let body = self
-            .post_json(&format!("/ns/{namespace}/upsert"), &request)
+            .post_json(&format!("/ns/{name}/upsert"), &request)
             .await?;
+        if has_text {
+            self.fts.mark_dirty(namespace);
+        }
         Ok(TurbopufferWriteOutcome {
             billing: billing_from_body(&body),
         })
@@ -651,15 +873,18 @@ impl TurbopufferClient for HttpSearchClient {
     ) -> Result<TurbopufferPassthroughResponse, TurbopufferError> {
         self.capabilities()
             .require(crate::capabilities::WireFeature::ImportArrow)?;
+        let name = encoded_namespace_segment(namespace);
         let resp = self
             .client
-            .post(format!("{}/ns/{namespace}/import", self.base_url))
+            .post(format!("{}/ns/{name}/import", self.base_url))
             .header(reqwest::header::CONTENT_TYPE, content_type)
             .body(body)
             .send()
             .await
             .map_err(|e| TurbopufferError::Other(e.to_string()))?;
-        raw_response(resp).await
+        let response = raw_response(resp).await?;
+        self.fts.mark_dirty(namespace);
+        Ok(response)
     }
 
     async fn patch(
@@ -740,8 +965,9 @@ impl TurbopufferClient for HttpSearchClient {
         } else {
             json!({"ids": ids})
         };
+        let name = encoded_namespace_segment(namespace);
         let body = self
-            .post_json(&format!("/ns/{namespace}/delete"), &request)
+            .post_json(&format!("/ns/{name}/delete"), &request)
             .await?;
         Ok(TurbopufferWriteOutcome {
             billing: billing_from_body(&body),
@@ -756,11 +982,9 @@ impl TurbopufferClient for HttpSearchClient {
         self.capabilities()
             .require(crate::capabilities::WireFeature::DeleteByFilter)?;
         let filter = turbolisp_to_sql(filters)?;
+        let name = encoded_namespace_segment(namespace);
         let body = self
-            .post_json(
-                &format!("/ns/{namespace}/delete"),
-                &json!({ "filter": filter }),
-            )
+            .post_json(&format!("/ns/{name}/delete"), &json!({ "filter": filter }))
             .await?;
         Ok(TurbopufferWriteOutcome {
             billing: billing_from_body(&body),
@@ -784,9 +1008,8 @@ impl TurbopufferClient for HttpSearchClient {
             "filter": filter,
             "include_vector": false,
         });
-        let body = self
-            .post_json(&format!("/ns/{namespace}/query"), &body)
-            .await?;
+        let name = encoded_namespace_segment(namespace);
+        let body = self.post_json(&format!("/ns/{name}/query"), &body).await?;
         Ok(TurbopufferQueryOutcome {
             rows: search_results_to_query_results(&body, include_attributes),
             billing: billing_from_body(&body),
@@ -886,6 +1109,7 @@ impl TurbopufferClient for HttpSearchClient {
             (Some(op), Some(Value::String(text)))
                 if op.eq_ignore_ascii_case("BM25") || op.eq_ignore_ascii_case("HybridText") =>
             {
+                self.ensure_fts_index(namespace).await?;
                 body.insert("text".to_string(), Value::String(text.clone()));
                 if let Some(fuzzy) = fuzzy {
                     body.insert("fuzzy".to_string(), json!({ "max_edit_distance": fuzzy }));
@@ -901,8 +1125,9 @@ impl TurbopufferClient for HttpSearchClient {
                 ))
             }
         }
+        let name = encoded_namespace_segment(namespace);
         let body = self
-            .post_json(&format!("/ns/{namespace}/query"), &Value::Object(body))
+            .post_json(&format!("/ns/{name}/query"), &Value::Object(body))
             .await?;
         Ok(TurbopufferQueryOutcome {
             rows: search_results_to_query_results(&body, include_attributes),
@@ -1024,9 +1249,8 @@ impl TurbopufferClient for HttpSearchClient {
             "fields": [wire_field],
             "top": top,
         });
-        let body = self
-            .post_json(&format!("/ns/{namespace}/facet"), &body)
-            .await?;
+        let name = encoded_namespace_segment(namespace);
+        let body = self.post_json(&format!("/ns/{name}/facet"), &body).await?;
         Ok(body
             .get("facets")
             .and_then(Value::as_array)
@@ -3124,6 +3348,496 @@ mod tests {
             meta["schema"]["vector"]["ann"],
             json!({"distance_metric": "cosine_distance"})
         );
+    }
+
+    #[tokio::test]
+    async fn fts_index_built_once_after_batched_text_upserts_and_rebuilt_after_new_write() {
+        use axum::extract::Path as AxumPath;
+        use axum::http::StatusCode;
+        use axum::routing::delete;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        #[derive(Default)]
+        struct FtsServer {
+            fts_builds: AtomicUsize,
+            op_polls: AtomicUsize,
+            info_calls: AtomicUsize,
+            queries: AtomicUsize,
+        }
+        type Shared = Arc<FtsServer>;
+
+        let state = Shared::default();
+        let app = Router::new()
+            .route(
+                "/ns/{ns}",
+                get(|State(s): State<Shared>, AxumPath(ns): AxumPath<String>| async move {
+                    s.info_calls.fetch_add(1, AtomicOrdering::SeqCst);
+                    Json(json!({
+                        "namespace": ns,
+                        "row_count": 3,
+                        "has_fts_index": s.fts_builds.load(AtomicOrdering::SeqCst) > 0,
+                    }))
+                })
+                .delete(|| async { StatusCode::NO_CONTENT }),
+            )
+            .route(
+                "/ns/{ns}/upsert",
+                post(|| async { Json(json!({"upserted": 1})) }),
+            )
+            .route(
+                "/ns/{ns}/fts-index",
+                post(|State(s): State<Shared>, AxumPath(ns): AxumPath<String>| async move {
+                    let n = s.fts_builds.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+                    (
+                        StatusCode::ACCEPTED,
+                        Json(json!({
+                            "operation_id": format!("op-{n}"),
+                            "kind": "fts_index",
+                            "namespace": ns,
+                            "status": "running",
+                        })),
+                    )
+                }),
+            )
+            .route(
+                "/operations/{op_id}",
+                get(|State(s): State<Shared>| async move {
+                    let polls = s.op_polls.fetch_add(1, AtomicOrdering::SeqCst);
+                    let status = if polls % 2 == 0 {
+                        "running"
+                    } else {
+                        "succeeded"
+                    };
+                    Json(json!({"status": status}))
+                }),
+            )
+            .route(
+                "/ns/{ns}/query",
+                post(|State(s): State<Shared>| async move {
+                    s.queries.fetch_add(1, AtomicOrdering::SeqCst);
+                    Json(json!({
+                        "results": [{"id": "d1", "score": 2.5, "text": "hello world", "attributes": {}}]
+                    }))
+                }),
+            )
+            .route("/ns/{ns}/delete", delete(|| async { StatusCode::OK }))
+            .with_state(Arc::clone(&state));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpSearchClient::new(None, &base_url);
+
+        // 3 batched text upserts must NOT trigger intermediate FTS builds.
+        for i in 0..3 {
+            client
+                .upsert(
+                    "scifact-batch",
+                    &[UpsertDoc {
+                        id: format!("d{i}"),
+                        vector: Some(vec![1.0, 0.0]),
+                        vectors: None,
+                        attributes: HashMap::from([(
+                            "text".to_owned(),
+                            Value::String(format!("document {i}")),
+                        )]),
+                    }],
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(state.fts_builds.load(AtomicOrdering::SeqCst), 0);
+
+        // First BM25 query builds FTS once and polls until succeeded;
+        // subsequent BM25 queries hit the clean fast path with zero extra builds or info calls.
+        for _ in 0..3 {
+            let out = client
+                .ranked_query(
+                    "scifact-batch",
+                    &json!(["text", "BM25", "hello"]),
+                    5,
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(out.rows[0].id, "d1");
+        }
+        assert_eq!(state.fts_builds.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(state.info_calls.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(state.queries.load(AtomicOrdering::SeqCst), 3);
+
+        // A vector-only upsert (no `text`) does not invalidate the FTS index.
+        client
+            .upsert(
+                "scifact-batch",
+                &[UpsertDoc {
+                    id: "v1".to_owned(),
+                    vector: Some(vec![0.0, 1.0]),
+                    vectors: None,
+                    attributes: HashMap::from([("tag".to_owned(), json!("dense"))]),
+                }],
+            )
+            .await
+            .unwrap();
+        client
+            .ranked_query(
+                "scifact-batch",
+                &json!(["text", "BM25", "hello"]),
+                5,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(state.fts_builds.load(AtomicOrdering::SeqCst), 1);
+
+        // A new text upsert marks the namespace dirty and triggers exactly one rebuild on next BM25 query.
+        client
+            .upsert(
+                "scifact-batch",
+                &[UpsertDoc {
+                    id: "d3".to_owned(),
+                    vector: Some(vec![0.5, 0.5]),
+                    vectors: None,
+                    attributes: HashMap::from([("text".to_owned(), json!("new document"))]),
+                }],
+            )
+            .await
+            .unwrap();
+        client
+            .ranked_query(
+                "scifact-batch",
+                &json!(["text", "HybridText", "new"]),
+                5,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(state.fts_builds.load(AtomicOrdering::SeqCst), 2);
+
+        // Deleting the namespace clears cached FTS state.
+        client.delete_namespace("scifact-batch").await.unwrap();
+        assert!(!client.fts.is_clean("scifact-batch"));
+    }
+
+    #[tokio::test]
+    async fn fts_index_skips_rebuild_when_cold_client_sees_existing_index() {
+        use axum::extract::Path as AxumPath;
+        use axum::http::StatusCode;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let builds = Arc::new(AtomicUsize::new(0));
+        let builds_for_handler = Arc::clone(&builds);
+        let app = Router::new()
+            .route(
+                "/ns/{ns}",
+                get(|AxumPath(ns): AxumPath<String>| async move {
+                    Json(json!({
+                        "namespace": ns,
+                        "row_count": 10,
+                        "has_fts_index": ns == "already-indexed",
+                    }))
+                }),
+            )
+            .route(
+                "/ns/{ns}/fts-index",
+                post(move |AxumPath(ns): AxumPath<String>| {
+                    let builds = Arc::clone(&builds_for_handler);
+                    async move {
+                        builds.fetch_add(1, AtomicOrdering::SeqCst);
+                        (
+                            StatusCode::ACCEPTED,
+                            Json(json!({
+                                "operation_id": format!("op-{ns}"),
+                                "status": "running",
+                            })),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/operations/{op_id}",
+                get(|| async { Json(json!({"status": "succeeded"})) }),
+            )
+            .route(
+                "/ns/{ns}/query",
+                post(|| async { Json(json!({"results": []})) }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpSearchClient::new(None, &base_url);
+
+        // Cold client queries a namespace that already has an FTS index: 0 builds.
+        client
+            .ranked_query(
+                "already-indexed",
+                &json!(["text", "BM25", "q"]),
+                5,
+                None,
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(builds.load(AtomicOrdering::SeqCst), 0);
+
+        // Cold client queries a namespace with rows and `has_fts_index: false`: 1 build.
+        client
+            .ranked_query("needs-index", &json!(["text", "BM25", "q"]), 5, None, None)
+            .await
+            .unwrap();
+        assert_eq!(builds.load(AtomicOrdering::SeqCst), 1);
+
+        // Second query on `needs-index` hits the clean fast path: still 1 build.
+        client
+            .ranked_query("needs-index", &json!(["text", "BM25", "q"]), 5, None, None)
+            .await
+            .unwrap();
+        assert_eq!(builds.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn fts_index_build_coalesces_concurrent_queries() {
+        use axum::http::StatusCode;
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        let builds = Arc::new(AtomicUsize::new(0));
+        let builds_for_handler = Arc::clone(&builds);
+        let app = Router::new()
+            .route(
+                "/ns/{ns}/upsert",
+                post(|| async { Json(json!({"upserted": 1})) }),
+            )
+            .route(
+                "/ns/{ns}/fts-index",
+                post(move || {
+                    let builds = Arc::clone(&builds_for_handler);
+                    async move {
+                        builds.fetch_add(1, AtomicOrdering::SeqCst);
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        (
+                            StatusCode::ACCEPTED,
+                            Json(json!({"operation_id": "op-coalesce", "status": "running"})),
+                        )
+                    }
+                }),
+            )
+            .route(
+                "/operations/{op_id}",
+                get(|| async { Json(json!({"status": "succeeded"})) }),
+            )
+            .route(
+                "/ns/{ns}/query",
+                post(|| async { Json(json!({"results": []})) }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpSearchClient::new(None, &base_url);
+
+        client
+            .upsert(
+                "concurrent",
+                &[UpsertDoc {
+                    id: "1".to_owned(),
+                    vector: Some(vec![1.0]),
+                    vectors: None,
+                    attributes: HashMap::from([("text".to_owned(), json!("abc"))]),
+                }],
+            )
+            .await
+            .unwrap();
+
+        let rank = json!(["text", "BM25", "abc"]);
+        let (a, b) = tokio::join!(
+            client.ranked_query("concurrent", &rank, 5, None, None),
+            client.ranked_query("concurrent", &rank, 5, None, None),
+        );
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(builds.load(AtomicOrdering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn fts_index_build_surfaces_failure_and_timeout() {
+        use axum::extract::Path as AxumPath;
+        use axum::http::StatusCode;
+
+        let app = Router::new()
+            .route(
+                "/ns/{ns}/upsert",
+                post(|| async { Json(json!({"upserted": 1})) }),
+            )
+            .route(
+                "/ns/{ns}/fts-index",
+                post(|AxumPath(ns): AxumPath<String>| async move {
+                    (
+                        StatusCode::ACCEPTED,
+                        Json(json!({"operation_id": format!("op-{ns}"), "status": "running"})),
+                    )
+                }),
+            )
+            .route(
+                "/operations/{op_id}",
+                get(|AxumPath(op_id): AxumPath<String>| async move {
+                    if op_id == "op-fail-ns" {
+                        Json(json!({"status": "failed", "error": "disk full"}))
+                    } else {
+                        Json(json!({"status": "running"}))
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpSearchClient::new(None, &base_url)
+            .with_fts_build_timeout(Duration::from_millis(60));
+
+        for ns in ["fail-ns", "slow-ns"] {
+            client
+                .upsert(
+                    ns,
+                    &[UpsertDoc {
+                        id: "1".to_owned(),
+                        vector: Some(vec![1.0]),
+                        vectors: None,
+                        attributes: HashMap::from([("text".to_owned(), json!("abc"))]),
+                    }],
+                )
+                .await
+                .unwrap();
+        }
+
+        let fail_err = client
+            .ranked_query("fail-ns", &json!(["text", "BM25", "abc"]), 5, None, None)
+            .await
+            .unwrap_err();
+        assert!(fail_err.to_string().contains("disk full"), "{fail_err}");
+        assert!(!client.fts.is_clean("fail-ns"));
+
+        let timeout_err = client
+            .ranked_query("slow-ns", &json!(["text", "BM25", "abc"]), 5, None, None)
+            .await
+            .unwrap_err();
+        assert!(
+            timeout_err.to_string().contains("timed out"),
+            "{timeout_err}"
+        );
+        assert!(!client.fts.is_clean("slow-ns"));
+    }
+
+    #[tokio::test]
+    async fn expanded_namespace_ids_pass_through_and_encode_traversal_segments() {
+        use axum::extract::Path as AxumPath;
+        use axum::http::StatusCode;
+
+        let prefix = "tpufbench_Cohere.1M-v3_";
+        let max_len_ns = format!("{prefix}{}", "A".repeat(128 - prefix.len()));
+        assert_eq!(max_len_ns.len(), 128);
+        for valid in [
+            "Acme",
+            "org.team.prod",
+            "ns_underscore",
+            "tpufbench_cohere_1m_v3.parity-Run01",
+            ".hidden",
+            "a..b",
+            max_len_ns.as_str(),
+        ] {
+            assert_eq!(encoded_namespace_segment(valid), valid);
+        }
+        assert_eq!(encoded_namespace_segment("."), "%2E");
+        assert_eq!(encoded_namespace_segment(".."), "%2E%2E");
+        assert_eq!(encoded_namespace_segment("a/b"), "a%2Fb");
+
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen_upsert = Arc::clone(&seen);
+        let seen_query = Arc::clone(&seen);
+        let seen_info = Arc::clone(&seen);
+        let seen_delete = Arc::clone(&seen);
+
+        let app = Router::new()
+            .route(
+                "/ns/{ns}",
+                get(move |AxumPath(ns): AxumPath<String>| {
+                    let seen = Arc::clone(&seen_info);
+                    async move {
+                        seen.lock().unwrap().push(format!("GET:{ns}"));
+                        Json(json!({"namespace": ns, "row_count": 1, "has_fts_index": true}))
+                    }
+                })
+                .delete(move |AxumPath(ns): AxumPath<String>| {
+                    let seen = Arc::clone(&seen_delete);
+                    async move {
+                        seen.lock().unwrap().push(format!("DELETE:{ns}"));
+                        StatusCode::NO_CONTENT
+                    }
+                }),
+            )
+            .route(
+                "/ns/{ns}/upsert",
+                post(move |AxumPath(ns): AxumPath<String>| {
+                    let seen = Arc::clone(&seen_upsert);
+                    async move {
+                        seen.lock().unwrap().push(format!("UPSERT:{ns}"));
+                        Json(json!({"upserted": 1}))
+                    }
+                }),
+            )
+            .route(
+                "/ns/{ns}/query",
+                post(move |AxumPath(ns): AxumPath<String>| {
+                    let seen = Arc::clone(&seen_query);
+                    async move {
+                        seen.lock().unwrap().push(format!("QUERY:{ns}"));
+                        Json(json!({"results": []}))
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = HttpSearchClient::new(None, &base_url);
+
+        for ns in [
+            "org.team.prod",
+            "TpufBench_Mixed.Case-01",
+            max_len_ns.as_str(),
+        ] {
+            client
+                .upsert(
+                    ns,
+                    &[UpsertDoc {
+                        id: "1".to_owned(),
+                        vector: Some(vec![1.0]),
+                        vectors: None,
+                        attributes: HashMap::new(),
+                    }],
+                )
+                .await
+                .unwrap();
+            client.query(ns, &[1.0], 5, None, None).await.unwrap();
+            let meta = client.head_namespace(ns).await.unwrap();
+            assert_eq!(meta.raw["namespace"], ns);
+            client.delete_namespace(ns).await.unwrap();
+        }
+
+        let recorded = seen.lock().unwrap();
+        for ns in [
+            "org.team.prod",
+            "TpufBench_Mixed.Case-01",
+            max_len_ns.as_str(),
+        ] {
+            assert!(recorded.contains(&format!("UPSERT:{ns}")));
+            assert!(recorded.contains(&format!("QUERY:{ns}")));
+            assert!(recorded.contains(&format!("GET:{ns}")));
+            assert!(recorded.contains(&format!("DELETE:{ns}")));
+        }
     }
 
     async fn spawn_capture_server(captured: Arc<Mutex<Vec<Value>>>) -> String {
