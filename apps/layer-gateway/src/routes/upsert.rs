@@ -27,6 +27,7 @@ use crate::AppState;
 #[derive(Debug, Clone)]
 struct UpsertEffect {
     id: String,
+    numeric_id: Option<serde_json::Number>,
     attributes: HashMap<String, Value>,
     vector: Option<Vec<f64>>,
     vectors: Option<Vec<Vec<f64>>>,
@@ -559,9 +560,18 @@ pub(crate) async fn write_namespace(
         #[cfg(feature = "pro")]
         let mut field_stats_filter_removed = 0u64;
 
+        // Search fixes the ID type on the first write. Wait for its
+        // acknowledgement before mirroring upserts into the string-keyed cache
+        // so a rejected number/string mismatch cannot overwrite a cached row.
+        let search_upsert = !plan.upserts.is_empty()
+            && state
+                .turbopuffer()
+                .capabilities_for_namespace(&namespace)
+                .kind
+                == "search";
         if plan.response_driven() {
             force_return_affected_ids(&mut body);
-        } else {
+        } else if !search_upsert {
             apply_prewrite_cache(&state, &namespace, &plan).await;
         }
 
@@ -708,6 +718,9 @@ pub(crate) async fn write_namespace(
         );
         crate::routes::embed_wire::commit_profiles(&state, &namespace, &embed).await?;
 
+        if search_upsert && !plan.response_driven() {
+            apply_prewrite_cache(&state, &namespace, &plan).await;
+        }
         if plan.response_driven() && !plan.portable_without_affected_ids() {
             let affected = affected_ids_from_response(&upstream.body);
             apply_response_driven_effects(&state, &namespace, &mut plan, &affected).await;
@@ -868,6 +881,11 @@ async fn portable_write(
     plan: &NativeWritePlan,
 ) -> Result<TurbopufferPassthroughResponse, crate::clients::turbopuffer::TurbopufferError> {
     if !plan.upserts.is_empty() {
+        let search = state
+            .turbopuffer()
+            .capabilities_for_namespace(namespace)
+            .kind
+            == "search";
         let docs = plan
             .upserts
             .iter()
@@ -875,7 +893,19 @@ async fn portable_write(
                 id: doc.id.clone(),
                 vector: doc.vector.clone(),
                 vectors: doc.vectors.clone(),
-                attributes: portable_attributes(&doc.attributes),
+                attributes: {
+                    let mut attrs = portable_attributes(&doc.attributes);
+                    if search {
+                        attrs.remove(vectorstore_core::search::WIRE_ID_ATTR);
+                        if let Some(id) = &doc.numeric_id {
+                            attrs.insert(
+                                vectorstore_core::search::WIRE_ID_ATTR.to_owned(),
+                                Value::Number(id.clone()),
+                            );
+                        }
+                    }
+                    attrs
+                },
             })
             .collect::<Vec<_>>();
         state.turbopuffer().upsert(namespace, &docs).await?;
@@ -1036,6 +1066,7 @@ fn enrich_upsert_rows(
         let vectors = optional_vectors(row.get("vectors"), "upsert_rows vectors")?;
         plan.upserts.push(UpsertEffect {
             id,
+            numeric_id: row.get("id").and_then(Value::as_number).cloned(),
             attributes: row_attributes(row),
             vector,
             vectors,
@@ -1117,6 +1148,7 @@ fn enrich_upsert_columns(
             .and_then(|values| values.get(idx));
         plan.upserts.push(UpsertEffect {
             id,
+            numeric_id: snapshot["id"][idx].as_number().cloned(),
             attributes: column_attributes(&snapshot, idx),
             vector: optional_vector(vector, "upsert_columns vector")?,
             vectors: optional_vectors(vectors, "upsert_columns vectors")?,

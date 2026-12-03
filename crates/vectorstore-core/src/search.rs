@@ -24,7 +24,7 @@ fn search_coverage(feature: crate::capabilities::WireFeature) -> crate::capabili
                 UpsertRows | UpsertColumns => Coverage::approximate(
                     "Requires vector, vectors, or text; reserved attributes are omitted.",
                 ),
-                NamespaceCrud => Coverage::approximate("Namespace delete and metadata reads; native schema CRUD/listing passthrough is unavailable."),
+                NamespaceCrud => Coverage::approximate("Namespace listing, metadata reads, and delete; schema changes are unavailable."),
                 Fuzzy => Coverage::approximate("Auto fuzziness is clamped to exact-only; explicit numeric fuzziness is forwarded."),
                 DistanceMetric => Coverage::approximate(
                     "Single-vector L2; multivector cosine; no per-namespace metric selection.",
@@ -56,6 +56,8 @@ fn search_coverage(feature: crate::capabilities::WireFeature) -> crate::capabili
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use futures::{stream, StreamExt, TryStreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -75,6 +77,16 @@ pub struct HttpSearchClient {
 }
 
 const SEARCH_SCAN_PAGE_SIZE_MAX: u32 = 500;
+const NAMESPACE_METADATA_CONCURRENCY: usize = 16;
+
+/// Carries a validated wire ID through the string-keyed portable write plan.
+/// Search consumes this field before sending attributes to the engine.
+pub const WIRE_ID_ATTR: &str = "_hevlayer_search_wire_id";
+
+/// The exclusive Search listing cursor for a namespace visible to the caller.
+pub fn namespace_list_cursor(namespace: &str) -> String {
+    URL_SAFE_NO_PAD.encode(namespace)
+}
 
 pub struct MockSearchClient {
     inner: MockTurbopufferClient,
@@ -316,6 +328,94 @@ impl HttpSearchClient {
         json_response(resp).await
     }
 
+    async fn namespace_info(&self, namespace: &str) -> Result<Value, TurbopufferError> {
+        let name =
+            percent_encoding::utf8_percent_encode(namespace, percent_encoding::NON_ALPHANUMERIC);
+        self.get_json(&format!("/ns/{name}")).await
+    }
+
+    async fn namespace_page(&self, query: Option<&str>) -> Result<Value, TurbopufferError> {
+        let mut url = reqwest::Url::parse(&self.base_url)
+            .map_err(|e| TurbopufferError::Other(e.to_string()))?;
+        url.set_query(query);
+        let params: HashMap<_, _> = url.query_pairs().into_owned().collect();
+        let prefix = params.get("prefix").map(String::as_str).unwrap_or("");
+        let cursor = params
+            .get("cursor")
+            .filter(|cursor| !cursor.is_empty())
+            .map(|cursor| {
+                URL_SAFE_NO_PAD
+                    .decode(cursor)
+                    .ok()
+                    .and_then(|bytes| String::from_utf8(bytes).ok())
+                    .ok_or_else(|| {
+                        TurbopufferError::from_status(
+                            reqwest::StatusCode::BAD_REQUEST,
+                            r#"{"error":"invalid Search namespace cursor"}"#,
+                        )
+                    })
+            })
+            .transpose()?;
+        let page_size = match params.get("page_size") {
+            Some(size) => match size.parse::<usize>() {
+                Ok(size @ 1..=1000) => size,
+                _ => {
+                    return Err(TurbopufferError::from_status(
+                        reqwest::StatusCode::BAD_REQUEST,
+                        r#"{"error":"page_size must be between 1 and 1000"}"#,
+                    ))
+                }
+            },
+            None => 100,
+        };
+
+        #[derive(Deserialize)]
+        struct NativeNamespaceList {
+            namespaces: Vec<String>,
+        }
+        let NativeNamespaceList { mut namespaces } =
+            serde_json::from_value(self.get_json("/ns").await?)
+                .map_err(|e| TurbopufferError::Other(e.to_string()))?;
+        namespaces.sort_unstable();
+        namespaces.dedup();
+        // A Search storage prefix can remain after its table has been deleted.
+        // Check candidates in order and fetch only enough for this page plus
+        // one live namespace to determine whether a continuation exists.
+        let candidates = namespaces.into_iter().filter(|name| {
+            name.starts_with(prefix)
+                && cursor
+                    .as_deref()
+                    .is_none_or(|cursor| name.as_str() > cursor)
+        });
+        let mut checks = stream::iter(candidates)
+            .map(|name| async move {
+                match self.namespace_info(&name).await {
+                    Ok(_) => Ok(Some(name)),
+                    Err(TurbopufferError::Response(response)) if response.status == 404 => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .buffered(NAMESPACE_METADATA_CONCURRENCY);
+
+        let mut names = Vec::new();
+        while let Some(name) = checks.try_next().await? {
+            names.extend(name);
+            if names.len() > page_size {
+                break;
+            }
+        }
+        let next_cursor = if names.len() > page_size {
+            names.pop();
+            names.last().map(|name| namespace_list_cursor(name))
+        } else {
+            None
+        };
+        Ok(json!({
+            "namespaces": names.into_iter().map(|id| json!({"id": id})).collect::<Vec<_>>(),
+            "next_cursor": next_cursor,
+        }))
+    }
+
     async fn fetch_full_row(
         &self,
         namespace: &str,
@@ -365,11 +465,43 @@ impl TurbopufferClient for HttpSearchClient {
 
     async fn passthrough(
         &self,
-        _method: &str,
-        _path: &str,
-        _query: Option<&str>,
+        method: &str,
+        path: &str,
+        query: Option<&str>,
         _body: Option<Value>,
     ) -> Result<TurbopufferPassthroughResponse, TurbopufferError> {
+        if method == "GET" {
+            let response = match path {
+                "/v1/namespaces" => Some(self.namespace_page(query).await),
+                path => {
+                    let name = path
+                        .strip_prefix("/v1/namespaces/")
+                        .and_then(|tail| tail.strip_suffix("/metadata"))
+                        .filter(|name| !name.is_empty() && !name.contains('/'));
+                    if let Some(name) = name {
+                        let name = percent_encoding::percent_decode_str(name).decode_utf8_lossy();
+                        Some(
+                            self.namespace_info(&name)
+                                .await
+                                .map(|info| wire_metadata(&name, &info)),
+                        )
+                    } else {
+                        None
+                    }
+                }
+            };
+            if let Some(response) = response {
+                return match response {
+                    Ok(body) => Ok(TurbopufferPassthroughResponse {
+                        status: 200,
+                        content_type: Some("application/json".to_owned()),
+                        body: serde_json::to_vec(&body).expect("JSON value serializes"),
+                    }),
+                    Err(TurbopufferError::Response(response)) => Ok(response),
+                    Err(error) => Err(error),
+                };
+            }
+        }
         let rejection = self
             .capabilities()
             .require(crate::capabilities::WireFeature::Passthrough)
@@ -437,7 +569,15 @@ impl TurbopufferClient for HttpSearchClient {
                 let vector = vector
                     .or_else(|| doc.vectors.as_ref().and_then(|vectors| vectors.first().cloned()));
                 let mut row = serde_json::Map::new();
-                row.insert("id".to_string(), Value::String(doc.id.clone()));
+                let id = match doc.attributes.get(WIRE_ID_ATTR) {
+                    Some(id) if id.is_u64() => id.clone(),
+                    Some(_) => return Err(TurbopufferError::from_status(
+                        reqwest::StatusCode::BAD_REQUEST,
+                        r#"{"error":"Search numeric IDs must be unsigned 64-bit integers"}"#,
+                    )),
+                    None => Value::String(doc.id.clone()),
+                };
+                row.insert("id".to_string(), id);
                 if let Some(vector) = vector {
                     row.insert(
                         "vector".to_string(),
@@ -551,8 +691,30 @@ impl TurbopufferClient for HttpSearchClient {
     ) -> Result<TurbopufferWriteOutcome, TurbopufferError> {
         self.capabilities()
             .require(crate::capabilities::WireFeature::DeleteIds)?;
+        let numeric = ids.iter().any(|id| id.parse::<u64>().is_ok())
+            && self.namespace_info(namespace).await?["id_type"] == "u64";
+        let request = if numeric {
+            // Search's native ID delete renders numbers as untyped SQL
+            // literals. Cast explicitly to cover the full UInt64 range.
+            let ids = ids
+                .iter()
+                .map(|id| {
+                    id.parse::<u64>()
+                        .map(|id| format!("arrow_cast('{id}', 'UInt64')"))
+                        .map_err(|_| {
+                            TurbopufferError::from_status(
+                                reqwest::StatusCode::BAD_REQUEST,
+                                r#"{"error":"Search numeric IDs must be unsigned 64-bit integers"}"#,
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            json!({"filter": format!("id IN ({})", ids.join(", "))})
+        } else {
+            json!({"ids": ids})
+        };
         let body = self
-            .post_json(&format!("/ns/{namespace}/delete"), &json!({ "ids": ids }))
+            .post_json(&format!("/ns/{namespace}/delete"), &request)
             .await?;
         Ok(TurbopufferWriteOutcome {
             billing: billing_from_body(&body),
@@ -835,7 +997,7 @@ impl TurbopufferClient for HttpSearchClient {
     async fn head_namespace(&self, namespace: &str) -> Result<NamespaceMeta, TurbopufferError> {
         self.capabilities()
             .require(crate::capabilities::WireFeature::NamespaceCrud)?;
-        let body = self.get_json(&format!("/ns/{namespace}")).await?;
+        let body = self.namespace_info(namespace).await?;
         let row_count = body.get("row_count").and_then(Value::as_u64).unwrap_or(0);
         Ok(NamespaceMeta {
             index_status: IndexStatus::Stable,
@@ -846,6 +1008,52 @@ impl TurbopufferClient for HttpSearchClient {
             unindexed_bytes: None,
         })
     }
+}
+
+fn wire_metadata(namespace: &str, info: &Value) -> Value {
+    let mut schema = serde_json::Map::new();
+    for field in info["schema"].as_array().into_iter().flatten() {
+        let (Some(name), Some(data_type)) = (field["name"].as_str(), field["data_type"].as_str())
+        else {
+            continue;
+        };
+        let kind = match data_type {
+            "Utf8" | "LargeUtf8" => "string",
+            "UInt64" | "UInt32" => "uint",
+            "Int64" | "Int32" => "int",
+            "Float32" | "Float64" => "float",
+            "Boolean" => "bool",
+            _ => continue,
+        };
+        schema.insert(name.to_owned(), json!({"type": kind}));
+    }
+    if let Some(dim) = info["vector_dim"].as_u64() {
+        schema.insert(
+            "vector".to_owned(),
+            json!({"type": format!("[{dim}]f32"), "ann": true}),
+        );
+    }
+    if info["has_fts_index"].as_bool() == Some(true) {
+        schema.insert(
+            "text".to_owned(),
+            json!({"type": "string", "full_text_search": true}),
+        );
+    }
+    let mut body = json!({
+        "id": namespace,
+        "schema": schema,
+        "approx_row_count": info["row_count"].as_u64().unwrap_or_default(),
+        "approx_logical_bytes": info["approx_logical_bytes"].as_u64().unwrap_or_default(),
+        "index": {"status": "up-to-date"},
+    });
+    if let Some(updated_at) = info["last_write_ms"]
+        .as_i64()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+    {
+        body["updated_at"] = json!(updated_at.to_rfc3339());
+        body["last_write_at"] = body["updated_at"].clone();
+    }
+    body
 }
 
 async fn json_response(resp: reqwest::Response) -> Result<Value, TurbopufferError> {
@@ -908,7 +1116,7 @@ fn search_results_to_query_results(
         .into_iter()
         .flatten()
         .filter_map(|row| {
-            let id = SearchId::from_value(row.get("id")?)?.as_string();
+            let id = SearchId::from_value(row.get("id")?)?;
             let dist = row.get("score").and_then(Value::as_f64);
             let attributes: HashMap<String, Value> = row
                 .get("attributes")
@@ -924,8 +1132,8 @@ fn search_results_to_query_results(
                 include_attribute_fields(include_attributes).as_deref(),
             );
             Some(QueryResult {
-                id,
-                numeric_id: false,
+                id: id.as_string(),
+                numeric_id: matches!(id, SearchId::U64(_)),
                 dist,
                 attributes,
             })
@@ -986,6 +1194,9 @@ impl SearchListRow {
         let mut attributes = self.attributes;
         if let Some(text) = self.text {
             attributes.insert("text".to_string(), Value::String(text));
+        }
+        if let SearchId::U64(id) = self.id {
+            attributes.insert(WIRE_ID_ATTR.to_owned(), json!(id));
         }
         UpsertDoc {
             id: self.id.as_string(),
@@ -1211,15 +1422,31 @@ fn sql_literal(value: &Value) -> Result<String, TurbopufferError> {
 }
 
 fn id_eq_filter(id: &str) -> String {
-    format!("id = '{}'", id.replace('\'', "''"))
+    let column = id_filter_column(std::slice::from_ref(&id));
+    format!("{column} = '{}'", id.replace('\'', "''"))
 }
 
 fn id_in_filter(ids: &[String]) -> String {
+    let column = id_filter_column(ids);
     let ids = ids
         .iter()
         .map(|id| format!("'{}'", id.replace('\'', "''")))
         .collect::<Vec<_>>();
-    format!("id IN ({})", ids.join(", "))
+    format!("{column} IN ({})", ids.join(", "))
+}
+
+// Portable fetch keys use a string representation, including for numeric
+// namespaces. The gateway probes the namespace marker even in numeric
+// namespaces, where comparing it directly to UInt64 would fail planning.
+fn id_filter_column(ids: &[impl AsRef<str>]) -> &'static str {
+    if ids.iter().any(|id| {
+        let id = id.as_ref();
+        id == crate::latest_relation::NAMESPACE_META_ID || id.parse::<u64>().is_ok()
+    }) {
+        "arrow_cast(id, 'Utf8')"
+    } else {
+        "id"
+    }
 }
 
 #[cfg(test)]
@@ -1310,6 +1537,77 @@ mod tests {
         assert_eq!(row["attributes"]["section"], "boxed_warning");
         assert_eq!(row["attributes"]["route"], json!(["ORAL", "INTRAVENOUS"]));
         assert!(row["attributes"].get("text").is_none());
+    }
+
+    #[tokio::test]
+    async fn numeric_write_id_is_native_and_not_an_attribute() {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let base_url = spawn_capture_server(Arc::clone(&captured)).await;
+        let client = HttpSearchClient::new(None, &base_url);
+        client
+            .upsert(
+                "numbers",
+                &[UpsertDoc {
+                    id: u64::MAX.to_string(),
+                    vector: Some(vec![1.0]),
+                    vectors: None,
+                    attributes: HashMap::from([(WIRE_ID_ATTR.to_owned(), json!(u64::MAX))]),
+                }],
+            )
+            .await
+            .unwrap();
+        let bodies = captured.lock().unwrap();
+        assert_eq!(bodies[0]["rows"][0]["id"], json!(u64::MAX));
+        assert_eq!(bodies[0]["rows"][0]["attributes"], json!({}));
+    }
+
+    #[test]
+    fn native_query_ids_keep_their_json_type() {
+        let body = json!({"results": [{"id": u64::MAX}, {"id": u64::MAX.to_string()}]});
+        let rows = search_results_to_query_results(&body, None);
+        assert_eq!(rows[0].id, rows[1].id);
+        assert!(rows[0].numeric_id);
+        assert!(!rows[1].numeric_id);
+    }
+
+    #[test]
+    fn namespace_marker_filter_works_for_numeric_search_ids() {
+        let filter = id_eq_filter(crate::latest_relation::NAMESPACE_META_ID);
+        assert_eq!(
+            filter,
+            "arrow_cast(id, 'Utf8') = '_hevlayer:namespace_meta'"
+        );
+    }
+
+    #[test]
+    fn search_metadata_projects_native_row_count_schema_and_timestamp() {
+        let body = wire_metadata(
+            "example",
+            &json!({
+                "row_count": 7,
+                "approx_logical_bytes": 10,
+                "last_write_ms": 1000,
+                "vector_dim": 4,
+                "has_fts_index": true,
+                "schema": [{"name":"category","data_type":"Utf8"}],
+            }),
+        );
+        assert_eq!(
+            body,
+            json!({
+                "id": "example",
+                "schema": {
+                    "category": {"type": "string"},
+                    "vector": {"type": "[4]f32", "ann": true},
+                    "text": {"type": "string", "full_text_search": true},
+                },
+                "approx_row_count": 7,
+                "approx_logical_bytes": 10,
+                "index": {"status": "up-to-date"},
+                "updated_at": "1970-01-01T00:00:01+00:00",
+                "last_write_at": "1970-01-01T00:00:01+00:00",
+            })
+        );
     }
 
     #[tokio::test]
@@ -1513,6 +1811,26 @@ mod tests {
         assert_eq!(
             bodies[0]["ids"],
             json!(["set-a#warnings#0", "set-b'special#dosage#1"])
+        );
+    }
+
+    #[tokio::test]
+    async fn delete_numeric_ids_preserves_unsigned_range() {
+        let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let base_url = spawn_capture_server(Arc::clone(&captured)).await;
+        let client = HttpSearchClient::new(None, &base_url);
+
+        client
+            .delete("numbers", &[u64::MAX.to_string()])
+            .await
+            .unwrap();
+
+        let bodies = captured.lock().unwrap();
+        assert_eq!(
+            bodies[0],
+            json!({
+                "filter": "id IN (arrow_cast('18446744073709551615', 'UInt64'))"
+            })
         );
     }
 
@@ -1756,9 +2074,17 @@ mod tests {
             }))
         }
 
-        async fn namespace_handler() -> Json<Value> {
+        async fn namespace_handler(
+            axum::extract::Path(namespace): axum::extract::Path<String>,
+        ) -> Json<Value> {
+            let id_type = if namespace == "numbers" {
+                "u64"
+            } else {
+                "string"
+            };
             Json(json!({
-                "namespace": "drug-labels",
+                "namespace": namespace,
+                "id_type": id_type,
                 "row_count": 7
             }))
         }

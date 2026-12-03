@@ -604,7 +604,7 @@ mod tests {
             .to_string()
             .contains("UnsupportedByStore: search: multi_query"));
         let response = search
-            .passthrough("GET", "/v1/namespaces", None, None)
+            .passthrough("GET", "/v1/namespaces/unused/schema", None, None)
             .await
             .unwrap();
         assert_eq!(response.status, 422);

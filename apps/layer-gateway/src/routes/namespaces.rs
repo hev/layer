@@ -460,8 +460,27 @@ pub(crate) async fn authorized_namespace_page(
                 // Resume immediately before the next readable page. Looking
                 // ahead prevents a trailing denied-only page becoming an
                 // empty terminal response for a caller with more pages.
-                result["next_cursor"] = serde_json::to_value(&params.cursor)
-                    .map_err(|e| AppError::Upstream(e.to_string()))?;
+                let backend = state.turbopuffer();
+                let search = backend
+                    .store_capabilities(&state.default_store)
+                    .unwrap_or_else(|| backend.capabilities())
+                    .kind
+                    == "search";
+                result["next_cursor"] = if search {
+                    // Search uses name-based cursors. A skipped page may end
+                    // on a denied name, so resume after the last visible one.
+                    let name = result["namespaces"]
+                        .as_array()
+                        .and_then(|items| items.last())
+                        .and_then(|item| item["id"].as_str())
+                        .ok_or_else(|| {
+                            AppError::Upstream("Search namespace page has no last ID".into())
+                        })?;
+                    Value::String(vectorstore_core::search::namespace_list_cursor(name))
+                } else {
+                    serde_json::to_value(&params.cursor)
+                        .map_err(|e| AppError::Upstream(e.to_string()))?
+                };
                 return Ok(result);
             }
             result = Some(body.clone());
