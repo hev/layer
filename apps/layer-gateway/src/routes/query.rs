@@ -203,6 +203,7 @@ pub(crate) async fn query_ungrouped(
         return native_wire_query(state, &namespace, uri.path(), uri.query(), body).await;
     }
     if state.turbopuffer().requires_native_wire(&namespace) {
+        fold_limit_alias(&mut body)?;
         if let Some(body) = body.as_object() {
             for key in body.keys() {
                 if ![
@@ -260,6 +261,30 @@ pub(crate) async fn query_ungrouped(
         (!embed.found).then(|| (uri.path().to_string(), uri.query().map(str::to_string)));
     let response = query_prepared(state, namespace, headers, body, passthrough_uri).await?;
     merge_embedding_performance(response, &embed.performance).await
+}
+
+/// Fold the documented `limit` alias into `top_k` for a gateway-expanded
+/// HybridText/Auto body. Both keys must agree; an object `limit`
+/// (per-attribute limit) is not an alias and stays for the key check.
+fn fold_limit_alias(body: &mut Value) -> Result<(), AppError> {
+    let Some(map) = body.as_object_mut() else {
+        return Ok(());
+    };
+    if map.get("limit").is_none_or(|limit| limit.is_object()) {
+        return Ok(());
+    }
+    let limit = map.remove("limit").unwrap_or(Value::Null);
+    match map.get("top_k").filter(|top_k| !top_k.is_null()) {
+        Some(top_k) if !limit.is_null() && *top_k != limit => Err(AppError::Validation(
+            "limit and top_k conflict; send one".to_string(),
+        )),
+        Some(_) => Ok(()),
+        None if limit.is_null() => Ok(()),
+        None => {
+            map.insert("top_k".to_string(), limit);
+            Ok(())
+        }
+    }
 }
 
 /// Forward a query to a native-wire store. Resolve a single ANN `rank_by`
@@ -1019,6 +1044,25 @@ pub(crate) fn combined_filter(user: Option<&Value>, watermark: Option<u64>) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limit_alias_folds_into_top_k_for_routed_bodies() {
+        let mut body = json!({"rank_by": ["t", "Auto", "q"], "limit": 7});
+        fold_limit_alias(&mut body).unwrap();
+        assert_eq!(body["top_k"], 7);
+        assert!(body.get("limit").is_none());
+
+        let mut same = json!({"limit": 7, "top_k": 7});
+        fold_limit_alias(&mut same).unwrap();
+        assert_eq!(same, json!({"top_k": 7}));
+
+        let mut conflict = json!({"limit": 7, "top_k": 8});
+        assert!(fold_limit_alias(&mut conflict).is_err());
+
+        let mut per = json!({"limit": {"per": {"attributes": ["a"], "limit": 1}, "total": 2}});
+        fold_limit_alias(&mut per).unwrap();
+        assert!(per.get("limit").is_some() && per.get("top_k").is_none());
+    }
 
     #[test]
     fn metadata_order_passthrough_keeps_layer_temporal_requests_typed() {
