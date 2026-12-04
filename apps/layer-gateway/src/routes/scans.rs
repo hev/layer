@@ -2150,6 +2150,7 @@ pub async fn hint_cache_warm(
     Ok(response)
 }
 
+
 /// GET /v1/namespaces/{namespace}/_debug/warm_cache
 ///
 /// `tpufbench` spelling of the cache warm hint. Forwards the canonical

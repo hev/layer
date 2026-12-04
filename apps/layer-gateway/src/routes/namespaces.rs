@@ -121,6 +121,7 @@ async fn delete_namespace_inner(
         return Err(AppError::Validation("namespace is required".to_string()));
     }
 
+
     // Namespace replacement must serialize with strong Function source reads
     // and completion writes just like row mutations.
     let function_timer = start(Phase::Function);
@@ -164,6 +165,7 @@ async fn delete_namespace_inner(
                 upstream.status
             )));
         }
+
 
         // Keep in-memory invalidation on the request path, before any local I/O
         // cleanup that may later run in the background.
