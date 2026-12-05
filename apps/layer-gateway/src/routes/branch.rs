@@ -11,9 +11,9 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{header, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderName, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tracing::{info, warn};
 use vectorstore_core::capabilities::{unsupported_by_store, Support, WireFeature};
 use vectorstore_core::turbopuffer::{blob_set_namespace, branch_source_namespace};
@@ -198,6 +198,49 @@ fn is_success(status: u16) -> bool {
     (200..300).contains(&status)
 }
 
+/// Whether the caller requested RFC 7240 asynchronous handling (`Prefer: respond-async`).
+pub(crate) fn wants_respond_async(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("prefer")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .any(|value| {
+            value.split(',').any(|preference| {
+                preference
+                    .split(';')
+                    .next()
+                    .map(str::trim)
+                    .is_some_and(|token| token.eq_ignore_ascii_case("respond-async"))
+            })
+        })
+}
+
+fn into_async_accepted_response(
+    upstream: TurbopufferPassthroughResponse,
+) -> Result<Response, AppError> {
+    if upstream.status == StatusCode::ACCEPTED.as_u16() {
+        return into_response(upstream);
+    }
+    let mut payload = serde_json::from_slice::<Value>(&upstream.body)
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    payload["status"] = json!("ACCEPTED");
+    if payload.get("token").is_none() {
+        payload["token"] = json!(uuid::Uuid::new_v4().to_string());
+    }
+    Response::builder()
+        .status(StatusCode::ACCEPTED)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            HeaderName::from_static("preference-applied"),
+            "respond-async",
+        )
+        .body(Body::from(payload.to_string()))
+        .map(IntoResponse::into_response)
+        .map_err(|e| AppError::Upstream(format!("failed to build async response: {e}")))
+}
+
 /// POST /v2/namespaces/{target} carrying `branch_from_namespace` or
 /// `copy_from_namespace`.
 pub(crate) async fn branch_or_copy(
@@ -207,6 +250,7 @@ pub(crate) async fn branch_or_copy(
     grant: Option<&CallerGrant>,
     classified: Classified,
     body: Value,
+    respond_async: bool,
 ) -> Result<Response, AppError> {
     let op = classified.op;
     let capabilities = state.turbopuffer().capabilities_for_namespace(target);
@@ -293,7 +337,11 @@ pub(crate) async fn branch_or_copy(
                     "namespace {} created",
                     op.label()
                 );
-                into_response(upstream)
+                if respond_async {
+                    into_async_accepted_response(upstream)
+                } else {
+                    into_response(upstream)
+                }
             }
             Err(error) => {
                 observe("layer_error");
@@ -506,5 +554,25 @@ mod tests {
             ),
             json!({"copy_from_namespace": {"source_namespace": "a__hevlayer_blobs"}, "encryption": {"cmek": {"key_name": "k"}}})
         );
+    }
+
+    #[test]
+    fn detects_prefer_respond_async_header() {
+        for value in [
+            "respond-async",
+            "Respond-Async",
+            "wait=10, respond-async",
+            "respond-async; foo=bar, return=minimal",
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert("prefer", value.parse().unwrap());
+            assert!(wants_respond_async(&headers), "should match: {value}");
+        }
+        for value in ["return=minimal", "wait=10", "respond-async-extra"] {
+            let mut headers = HeaderMap::new();
+            headers.insert("prefer", value.parse().unwrap());
+            assert!(!wants_respond_async(&headers), "should not match: {value}");
+        }
+        assert!(!wants_respond_async(&HeaderMap::new()));
     }
 }

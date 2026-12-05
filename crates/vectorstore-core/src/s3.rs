@@ -42,6 +42,21 @@ pub trait S3Client: Send + Sync {
     /// Get an object by key.
     async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, S3Error>;
 
+    /// Get the bytes `[range.start, range.end)` of an object. A range past
+    /// the end of the object is clamped. The default reads the whole object
+    /// and slices it; real clients override it with an HTTP `Range` GET.
+    async fn get_range(
+        &self,
+        key: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<Option<Vec<u8>>, S3Error> {
+        Ok(self.get(key).await?.map(|body| {
+            let end = (range.end as usize).min(body.len());
+            let start = (range.start as usize).min(end);
+            body[start..end].to_vec()
+        }))
+    }
+
     /// Read through a bounded buffer. Staged-upload providers must implement
     /// this without reading a larger body into memory.
     async fn get_limited(&self, _key: &str, _limit: u64) -> Result<Option<Vec<u8>>, S3Error> {

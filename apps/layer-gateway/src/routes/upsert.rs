@@ -299,8 +299,17 @@ pub async fn upsert_or_delete(
             )
             .await);
     }
-    let _ = headers;
-    write_namespace(state, namespace, uri, grant, body, false).await
+    let respond_async = crate::routes::branch::wants_respond_async(&headers);
+    Box::pin(write_namespace(
+        state,
+        namespace,
+        uri,
+        grant,
+        body,
+        false,
+        respond_async,
+    ))
+    .await
 }
 
 /// Pipeline rows are already staged by the gateway and may carry parent metadata.
@@ -312,6 +321,7 @@ pub(crate) async fn write_namespace(
     grant: Option<Extension<CallerGrant>>,
     mut body: Value,
     staged_rows: bool,
+    respond_async: bool,
 ) -> Result<Response, AppError> {
     #[cfg(feature = "cdc-capture")]
     if state
@@ -349,14 +359,15 @@ pub(crate) async fn write_namespace(
     // Branch and copy bodies are classified before anything can rewrite
     // them, and forwarded byte-for-byte on their own path (RFC 0124).
     if let Some(classified) = crate::routes::branch::classify(&body) {
-        return crate::routes::branch::branch_or_copy(
+        return Box::pin(crate::routes::branch::branch_or_copy(
             state,
             &namespace,
             &uri,
             grant.as_ref().map(|Extension(grant)| grant),
             classified,
             body,
-        )
+            respond_async,
+        ))
         .await;
     }
     let source_ids = named_write_ids(&body);

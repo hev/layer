@@ -546,6 +546,25 @@ impl S3Client for ObjectStoreClient {
         ObjectStoreClient::get_limited(self, key, limit).await
     }
 
+    async fn get_range(
+        &self,
+        key: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<Option<Vec<u8>>, S3Error> {
+        if range.start >= range.end {
+            return Ok(Some(Vec::new()));
+        }
+        let options = object_store::GetOptions {
+            range: Some(object_store::GetRange::Bounded(range.clone())),
+            ..Default::default()
+        };
+        match self.store.get_opts(&self.path(key)?, options).await {
+            Ok(result) => Ok(Some(result.bytes().await.map_err(store_error)?.to_vec())),
+            Err(object_store::Error::NotFound { .. }) => Ok(None),
+            Err(error) => Err(store_error(error)),
+        }
+    }
+
     async fn presign_put(
         &self,
         key: &str,

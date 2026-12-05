@@ -3051,6 +3051,18 @@ impl S3Client for MetricsS3Client {
         result
     }
 
+    async fn get_range(
+        &self,
+        key: &str,
+        range: std::ops::Range<u64>,
+    ) -> Result<Option<Vec<u8>>, S3Error> {
+        let start = Instant::now();
+        let result = self.inner.get_range(key, range).await;
+        self.metrics
+            .observe_s3_op("get", s3_status(&result), elapsed(start));
+        result
+    }
+
     async fn get_limited(&self, key: &str, limit: u64) -> Result<Option<Vec<u8>>, S3Error> {
         let start = Instant::now();
         let result = self.inner.get_limited(key, limit).await;
