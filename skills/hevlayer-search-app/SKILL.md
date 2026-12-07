@@ -328,11 +328,12 @@ features against the matrix, not against the docs index.
 
 ### The wire itself
 
-Layer speaks turbopuffer's API. For request and response shapes beyond what is
-here, read turbopuffer's own machine-readable docs rather than guessing:
+Layer's docs are the reference for its wire, including the
+turbopuffer-compatible subset. For request and response shapes beyond what is
+here, read Layer's machine-readable docs rather than guessing:
 
-- <https://turbopuffer.com/llms.txt> — the index
-- <https://turbopuffer.com/llms-full.txt> — the full corpus
+- <https://hevlayer.com/docs/ce/llms.txt> — the index
+- <https://hevlayer.com/docs/ce/llms-full.txt> — the full corpus
 
 For what Layer adds on top — routing, `HybridText`, stable reads, the `layer`
 metadata block — read <https://hevlayer.com/docs/api/query>, or use the

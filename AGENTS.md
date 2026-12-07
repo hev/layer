@@ -59,4 +59,6 @@ gateway returns `422 UnsupportedByStore`, which is a declared gap, not a bug.
 - Layer docs: <https://hevlayer.com/docs>, plain text at
   <https://hevlayer.com/docs/ce/llms.txt> and
   <https://hevlayer.com/docs/ce/llms-full.txt>
-- The turbopuffer wire itself: <https://turbopuffer.com/llms.txt>
+- The wire itself (request and response shapes, including the
+  turbopuffer-compatible subset): <https://hevlayer.com/docs/api/query>,
+  <https://hevlayer.com/docs/api/write> and the plain-text corpus above
