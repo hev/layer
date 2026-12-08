@@ -6,6 +6,42 @@ use std::path::PathBuf;
 #[cfg(not(feature = "pro"))]
 const DEFAULT_TURBOPUFFER_REGION: &str = "aws-us-east-1";
 
+/// Which gateway features may use the Kubernetes API (`LAYER_KUBERNETES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KubernetesScope {
+    /// Every Kubernetes-backed feature (`all`, the default).
+    #[default]
+    All,
+    /// Only the minted-key store (`keys`): the `ApiKey` watcher and the
+    /// `/v2/keys` routes in `LAYER_KEYS_NAMESPACE`. Every other feature runs
+    /// as if Kubernetes were unavailable, so VectorStores must come from
+    /// `LAYER_STORE_FILE` or `LAYER_STORE_JSON`. This lets a gateway share
+    /// another gateway's key authority with RBAC on `ApiKey` resources only.
+    Keys,
+}
+
+impl KubernetesScope {
+    /// Parses `LAYER_KUBERNETES`. Unset or empty is `all`; an unknown value
+    /// is refused rather than guessed.
+    pub fn parse(value: Option<&str>) -> Result<Self, String> {
+        match value.map(str::trim).filter(|value| !value.is_empty()) {
+            None => Ok(Self::All),
+            Some(value) if value.eq_ignore_ascii_case("all") => Ok(Self::All),
+            Some(value) if value.eq_ignore_ascii_case("keys") => Ok(Self::Keys),
+            Some(value) => Err(format!(
+                "LAYER_KUBERNETES must be all or keys, got {value:?}"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Keys => "keys",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub drain_marker_path: PathBuf,
@@ -40,6 +76,8 @@ pub struct Config {
     /// Namespace containing `ApiKey` resources. Defaults to the
     /// VectorStore namespace.
     pub keys_namespace: String,
+    /// `LAYER_KUBERNETES`: which features may use the Kubernetes API.
+    pub kubernetes_scope: KubernetesScope,
     /// argon2id pepper for minted API keys (`LAYER_KEY_PEPPER`). Minting
     /// and verification of minted keys are disabled without it.
     pub key_pepper: Option<String>,
@@ -192,6 +230,8 @@ impl Config {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("/tmp/layer-gateway-draining")),
             keys_namespace,
+            kubernetes_scope: KubernetesScope::parse(env::var("LAYER_KUBERNETES").ok().as_deref())
+                .unwrap_or_else(|error| panic!("{error}")),
             turbopuffer_dashboard_base_url,
             key_pepper: env::var("LAYER_KEY_PEPPER")
                 .ok()
@@ -620,6 +660,30 @@ fn trimmed_non_empty(value: String) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn kubernetes_scope_defaults_to_all_and_refuses_unknown_values() {
+        use super::KubernetesScope;
+        assert_eq!(KubernetesScope::parse(None), Ok(KubernetesScope::All));
+        assert_eq!(KubernetesScope::parse(Some("")), Ok(KubernetesScope::All));
+        assert_eq!(
+            KubernetesScope::parse(Some(" all ")),
+            Ok(KubernetesScope::All)
+        );
+        assert_eq!(
+            KubernetesScope::parse(Some("keys")),
+            Ok(KubernetesScope::Keys)
+        );
+        assert_eq!(
+            KubernetesScope::parse(Some("KEYS")),
+            Ok(KubernetesScope::Keys)
+        );
+        for refused in ["none", "key", "keys,agents", "off"] {
+            let error = KubernetesScope::parse(Some(refused)).unwrap_err();
+            assert!(error.contains("LAYER_KUBERNETES"), "{error}");
+        }
+        assert_eq!(KubernetesScope::Keys.as_str(), "keys");
+    }
+
     #[tokio::test]
     async fn staged_s3_region_uses_gateway_startup_configuration() {
         use std::time::{Duration, SystemTime};

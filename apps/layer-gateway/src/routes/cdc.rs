@@ -232,7 +232,7 @@ pub async fn inspect(
         }
         return binding.inspect(None).await;
     }
-    let Some(client) = state.kube.clone() else {
+    let Some(client) = state.platform_kube() else {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "cdc_control_plane_unavailable",

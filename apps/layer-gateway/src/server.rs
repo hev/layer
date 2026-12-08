@@ -391,6 +391,7 @@ pub async fn run_with_options(options: ServerOptions) {
             config.blob_storage,
         )),
         managed_platform_enabled: false,
+        kube_keys_only: false,
         namespace_store_refs,
         embedding_profiles: Arc::new(RwLock::new(HashMap::new())),
         index_display: Arc::new(RwLock::new(HashMap::new())),

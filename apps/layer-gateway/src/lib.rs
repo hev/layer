@@ -250,6 +250,10 @@ pub struct AppState {
     pub key_store: Option<Arc<keys::KeyStore>>,
     /// Kubernetes client for the `/v2/keys` management routes and
     /// `lastSeenAt` bumps. Absent only in tests.
+    /// `LAYER_KUBERNETES=keys`: `kube` serves only the minted-key store.
+    /// Warehouse, VectorStore and CDC routes then act as if Kubernetes were
+    /// unavailable; see [`AppState::platform_kube`].
+    pub kube_keys_only: bool,
     /// Namespace where `ApiKey` resources live.
     pub keys_namespace: String,
     /// Namespace where VectorStore and Warehouse resources live.
@@ -379,6 +383,13 @@ impl CacheState {
 }
 
 impl AppState {
+    /// The Kubernetes client for everything except the minted-key store:
+    /// `None` when `LAYER_KUBERNETES=keys` limits `kube` to `ApiKey`s.
+    #[cfg(feature = "pro")]
+    pub fn platform_kube(&self) -> Option<kube::Client> {
+        self.kube.clone().filter(|_| !self.kube_keys_only)
+    }
+
     pub fn start_draining(&self) {
         self.draining.store(true, Ordering::SeqCst);
     }
@@ -1024,7 +1035,7 @@ pub fn build_router_with_mcp(state: Arc<AppState>, mcp: Option<Arc<mcp::McpRegis
     }
 
     #[cfg(feature = "pro")]
-    if state.kube.is_some() {
+    if state.platform_kube().is_some() {
         router = router
             .route("/v2/warehouses", get(routes::warehouses::list_warehouses))
             .route(
