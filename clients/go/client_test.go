@@ -81,12 +81,20 @@ func TestClientCoreOperations(t *testing.T) {
 				"next_cursor": nil,
 			})
 		case r.Method == http.MethodPost && r.URL.Path == "/v2/namespaces/ns/query":
-			seen["queryNamespace"] = true
-			if r.Header.Get("x-hevlayer-search-query") != "boots" {
-				t.Fatalf("missing search query header: %q", r.Header.Get("x-hevlayer-search-query"))
+			var body map[string]interface{}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatal(err)
 			}
-			if r.Header.Get("x-hevlayer-tags") != "app:shop,surface:store" {
-				t.Fatalf("unexpected tags header: %q", r.Header.Get("x-hevlayer-tags"))
+			if rankBy, ok := body["rank_by"].([]interface{}); ok && len(rankBy) > 0 && rankBy[0] == "vectors" {
+				seen["queryMultivectorNamespace"] = true
+			} else {
+				seen["queryNamespace"] = true
+				if r.Header.Get("x-hevlayer-search-query") != "boots" {
+					t.Fatalf("missing search query header: %q", r.Header.Get("x-hevlayer-search-query"))
+				}
+				if r.Header.Get("x-hevlayer-tags") != "app:shop,surface:store" {
+					t.Fatalf("unexpected tags header: %q", r.Header.Get("x-hevlayer-tags"))
+				}
 			}
 			w.Header().Set("x-layer-stable-as-of", "42")
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -104,10 +112,15 @@ func TestClientCoreOperations(t *testing.T) {
 				if len(ids) != 2 || len(tags) != 2 {
 					t.Fatalf("unexpected patch columns body: %#v", patchColumns)
 				}
+			} else if body["upsert_rows"] == nil {
+				t.Fatalf("write namespace body missing upsert_rows: %#v", body)
 			} else {
-				seen["writeNamespace"] = true
-				if body["upsert_rows"] == nil {
-					t.Fatalf("write namespace body missing upsert_rows: %#v", body)
+				rows := body["upsert_rows"].([]interface{})
+				row := rows[0].(map[string]interface{})
+				if _, hasVectors := row["vectors"]; hasVectors {
+					seen["writeMultivectorNamespace"] = true
+				} else {
+					seen["writeNamespace"] = true
 				}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "OK", "message": "written", "rows_affected": 1, "billing": map[string]interface{}{}})
@@ -214,6 +227,20 @@ func TestClientCoreOperations(t *testing.T) {
 	if write.Status != "OK" || write.RowsAffected != 1 {
 		t.Fatalf("unexpected write response: %#v", write)
 	}
+	mvWrite, err := client.WriteNamespace(ctx, "ns", TurbopufferWriteRequest{"upsert_rows": []map[string]interface{}{{"id": "doc-mv", "vectors": [][]float64{{0.1, 0.2}, {0.3, 0.4}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mvWrite.Status != "OK" {
+		t.Fatalf("unexpected multivector write response: %#v", mvWrite)
+	}
+	mvQuery, err := client.QueryNamespace(ctx, "ns", &QueryRequest{RankBy: []interface{}{"vectors", "ANN", []interface{}{[]float64{0.1, 0.2}, []float64{0.3, 0.4}}}, TopK: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mvQuery.Rows[0]["id"] != "doc-1" {
+		t.Fatalf("unexpected multivector query response: %#v", mvQuery)
+	}
 	if _, err := client.DeleteNamespace(ctx, "shop-products"); err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +299,7 @@ func TestClientCoreOperations(t *testing.T) {
 	if _, err := client.DeleteUdf(ctx, "product-tags"); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"list", "queryNamespace", "writeNamespace", "deleteNamespace", "createPipelineConflict", "listPipelines", "completeDocuments", "writeSingleVector", "writeSingleMultivector", "patchColumns", "warmNamespace", "createScan", "getScan", "createUdf", "getUdf", "status", "discover", "deleteUdf"} {
+	for _, key := range []string{"list", "queryNamespace", "queryMultivectorNamespace", "writeNamespace", "writeMultivectorNamespace", "deleteNamespace", "createPipelineConflict", "listPipelines", "completeDocuments", "writeSingleVector", "writeSingleMultivector", "patchColumns", "warmNamespace", "createScan", "getScan", "createUdf", "getUdf", "status", "discover", "deleteUdf"} {
 		if !seen[key] {
 			t.Fatalf("operation %s was not exercised", key)
 		}

@@ -3605,7 +3605,9 @@ components:
         modality while worker supports text instructions and chunking; revision selection
         belongs in the worker image. Worker prepared inputs use a conservative UTF-8
         byte budget plus two special tokens against maxInputTokens; oversized inputs
-        are rejected, never truncated.
+        are rejected, never truncated. For multivector (late-interaction) namespaces,
+        each row in `upsert_rows` carries a `vectors` field (array of float arrays)
+        instead of `vector`. Query with `rank_by: ["vectors", "ANN", [[...], [...]]]`.
 
         '
     TurbopufferBranchFromRequest:
