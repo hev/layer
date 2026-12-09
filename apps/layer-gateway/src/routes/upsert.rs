@@ -21,6 +21,7 @@ use crate::error::AppError;
 use crate::metrics::{DIRECT_PIPELINE_ID, STATUS_OK, STATUS_TPUF_ERROR};
 use crate::models::StatusResponse;
 use crate::shards::{read_namespace_marker, shard_for_id, SHARD_ATTR};
+use vectorstore_core::capabilities::{Support, WireFeature};
 
 use crate::AppState;
 
@@ -406,6 +407,21 @@ pub(crate) async fn write_namespace(
                 axum::Json(serde_json::json!({"rows_affected":0,"rows_patched":0})),
             )
                 .into_response());
+        }
+
+        // Gateway-level condition evaluation for native-wire stores that
+        // lack native conditional write support. Runs under the reconcile
+        // lock so the fetch-evaluate-write is serialized.
+        if body.as_object().is_some_and(has_write_condition)
+            && state.turbopuffer().requires_native_wire(&namespace)
+            && state
+                .turbopuffer()
+                .capabilities_for_namespace(&namespace)
+                .get(WireFeature::ConditionalWrites)
+                .support
+                == Support::Unsupported
+        {
+            evaluate_gateway_conditions(&state, &namespace, &mut body).await?;
         }
 
         if state.turbopuffer().requires_native_wire(&namespace) {
@@ -1676,6 +1692,222 @@ fn observe_write_metric(
     );
 }
 
+/// Resolve `{"$ref_new": "field_name"}` references in a condition filter
+/// by substituting the new row's attribute value.
+fn resolve_ref_new(condition: &Value, new_row: Option<&Map<String, Value>>) -> Value {
+    match condition {
+        Value::Object(map) if map.len() == 1 && map.contains_key("$ref_new") => {
+            let field = map["$ref_new"].as_str().unwrap_or("");
+            new_row
+                .and_then(|row| row.get(field))
+                .cloned()
+                .unwrap_or(Value::Null)
+        }
+        Value::Array(arr) => {
+            Value::Array(arr.iter().map(|v| resolve_ref_new(v, new_row)).collect())
+        }
+        _ => condition.clone(),
+    }
+}
+
+/// Build a JSON object from a `DocumentResponse` suitable for `matches_filter`.
+fn doc_to_row(doc: &vectorstore_core::models::DocumentResponse) -> Value {
+    let mut obj = Map::new();
+    obj.insert("id".to_string(), Value::String(doc.id.clone()));
+    for (key, value) in &doc.attributes {
+        obj.insert(key.clone(), value.clone());
+    }
+    Value::Object(obj)
+}
+
+/// Evaluate write conditions locally for stores that do not support them
+/// natively. Strips condition keys from the body and removes non-matching
+/// rows. Called under the per-namespace reconcile lock.
+async fn evaluate_gateway_conditions(
+    state: &Arc<AppState>,
+    namespace: &str,
+    body: &mut Value,
+) -> Result<(), AppError> {
+    let obj = match body.as_object_mut() {
+        Some(obj) => obj,
+        None => return Ok(()),
+    };
+    let upsert_condition = obj.remove("upsert_condition");
+    let patch_condition = obj.remove("patch_condition");
+    let delete_condition = obj.remove("delete_condition");
+
+    // Collect all IDs that need existing-row reads.
+    let mut fetch_ids = Vec::new();
+    for key in ["upsert_rows", "patch_rows"] {
+        if let Some(rows) = obj.get(key).and_then(Value::as_array) {
+            for row in rows {
+                if let Some(id) = row.get("id") {
+                    if let Ok(s) = id_to_string(id, key) {
+                        fetch_ids.push(s);
+                    }
+                }
+            }
+        }
+    }
+    for key in ["upsert_columns", "patch_columns"] {
+        if let Some(ids) = obj
+            .get(key)
+            .and_then(|c| c.get("id"))
+            .and_then(Value::as_array)
+        {
+            for id in ids {
+                if let Ok(s) = id_to_string(id, key) {
+                    fetch_ids.push(s);
+                }
+            }
+        }
+    }
+    if let Some(deletes) = obj.get("deletes").and_then(Value::as_array) {
+        for id in deletes {
+            if let Ok(s) = id_to_string(id, "deletes") {
+                fetch_ids.push(s);
+            }
+        }
+    }
+
+    let existing = if !fetch_ids.is_empty() {
+        state
+            .turbopuffer()
+            .fetch_many(namespace, &fetch_ids)
+            .await
+            .map_err(|e| AppError::Upstream(format!("condition evaluation fetch failed: {e}")))?
+    } else {
+        HashMap::new()
+    };
+
+    let eval = |stored: Option<&vectorstore_core::models::DocumentResponse>,
+                new_row: Option<&Map<String, Value>>,
+                condition: &Value|
+     -> Result<bool, AppError> {
+        let resolved = resolve_ref_new(condition, new_row);
+        let row = match stored {
+            Some(doc) => doc_to_row(doc),
+            None => Value::Object(Map::new()),
+        };
+        vectorstore_core::latest_relation::matches_filter(&row, &resolved)
+            .map_err(|e| AppError::Validation(format!("condition filter evaluation failed: {e}")))
+    };
+
+    // Filter upsert_rows by upsert_condition.
+    if let Some(condition) = &upsert_condition {
+        if let Some(rows) = obj.get_mut("upsert_rows").and_then(Value::as_array_mut) {
+            let mut keep = Vec::new();
+            for row in rows.iter() {
+                let id = row
+                    .get("id")
+                    .and_then(|v| id_to_string(v, "upsert_rows").ok());
+                let stored = id.as_ref().and_then(|id| existing.get(id));
+                let new_row = row.as_object();
+                if eval(stored, new_row, condition)? {
+                    keep.push(row.clone());
+                }
+            }
+            *rows = keep;
+        }
+        if let Some(columns) = obj.get_mut("upsert_columns").and_then(Value::as_object_mut) {
+            filter_columns_by_condition(columns, &existing, Some(condition), &eval)?;
+        }
+    }
+
+    // Filter patch_rows by patch_condition.
+    if let Some(condition) = &patch_condition {
+        if let Some(rows) = obj.get_mut("patch_rows").and_then(Value::as_array_mut) {
+            let mut keep = Vec::new();
+            for row in rows.iter() {
+                let id = row
+                    .get("id")
+                    .and_then(|v| id_to_string(v, "patch_rows").ok());
+                let stored = id.as_ref().and_then(|id| existing.get(id));
+                let new_row = row.as_object();
+                if eval(stored, new_row, condition)? {
+                    keep.push(row.clone());
+                }
+            }
+            *rows = keep;
+        }
+        if let Some(columns) = obj.get_mut("patch_columns").and_then(Value::as_object_mut) {
+            filter_columns_by_condition(columns, &existing, Some(condition), &eval)?;
+        }
+    }
+
+    // Filter deletes by delete_condition.
+    if let Some(condition) = &delete_condition {
+        if let Some(deletes) = obj.get_mut("deletes").and_then(Value::as_array_mut) {
+            let mut keep = Vec::new();
+            for id_val in deletes.iter() {
+                let id = id_to_string(id_val, "deletes").ok();
+                let stored = id.as_ref().and_then(|id| existing.get(id));
+                // For deletes, $ref_new resolves to null (no new row).
+                if eval(stored, None, condition)? {
+                    keep.push(id_val.clone());
+                }
+            }
+            *deletes = keep;
+        }
+    }
+
+    Ok(())
+}
+
+/// Filter column-format writes by condition, removing columns for
+/// non-matching rows. The column format has parallel arrays keyed by "id".
+fn filter_columns_by_condition(
+    columns: &mut Map<String, Value>,
+    existing: &HashMap<String, vectorstore_core::models::DocumentResponse>,
+    condition: Option<&Value>,
+    eval: &impl Fn(
+        Option<&vectorstore_core::models::DocumentResponse>,
+        Option<&Map<String, Value>>,
+        &Value,
+    ) -> Result<bool, AppError>,
+) -> Result<(), AppError> {
+    let condition = match condition {
+        Some(c) => c,
+        None => return Ok(()),
+    };
+    let ids = match columns.get("id").and_then(Value::as_array) {
+        Some(ids) => ids.clone(),
+        None => return Ok(()),
+    };
+    let mut keep_indices = Vec::new();
+    for (i, id_val) in ids.iter().enumerate() {
+        let id = id_to_string(id_val, "columns").ok();
+        let stored = id.as_ref().and_then(|id| existing.get(id));
+        // Build new_row from column values at this index.
+        let mut new_row = Map::new();
+        if let Some(id_str) = &id {
+            new_row.insert("id".to_string(), Value::String(id_str.clone()));
+        }
+        for (col_name, col_values) in columns.iter() {
+            if col_name == "id" {
+                continue;
+            }
+            if let Some(val) = col_values.as_array().and_then(|a| a.get(i)) {
+                new_row.insert(col_name.clone(), val.clone());
+            }
+        }
+        if eval(stored, Some(&new_row), condition)? {
+            keep_indices.push(i);
+        }
+    }
+    // Rebuild each column array keeping only matching indices.
+    for (_col_name, col_values) in columns.iter_mut() {
+        if let Some(arr) = col_values.as_array() {
+            let filtered: Vec<Value> = keep_indices
+                .iter()
+                .filter_map(|&i| arr.get(i).cloned())
+                .collect();
+            *col_values = Value::Array(filtered);
+        }
+    }
+    Ok(())
+}
+
 fn passthrough_response(response: TurbopufferPassthroughResponse) -> Result<Response, AppError> {
     let status = StatusCode::from_u16(response.status)
         .map_err(|e| AppError::Upstream(format!("invalid Turbopuffer status: {}", e)))?;
@@ -1721,5 +1953,77 @@ mod store_error_tests {
         assert_eq!(describe_store_error(b"").0, "empty");
         let (_, long) = describe_store_error(format!("x\n{}", "y".repeat(500)).as_bytes());
         assert!(long.chars().count() <= 160 && !long.contains('\n'));
+    }
+}
+
+#[cfg(test)]
+mod gateway_condition_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn resolve_ref_new_substitutes_field_value() {
+        let condition = json!(["version", "Lt", {"$ref_new": "version"}]);
+        let new_row = serde_json::Map::from_iter(vec![
+            ("version".into(), json!(5)),
+            ("title".into(), json!("hello")),
+        ]);
+        let resolved = resolve_ref_new(&condition, Some(&new_row));
+        assert_eq!(resolved, json!(["version", "Lt", 5]));
+    }
+
+    #[test]
+    fn resolve_ref_new_missing_field_becomes_null() {
+        let condition = json!(["missing", "Eq", {"$ref_new": "gone"}]);
+        let new_row = serde_json::Map::new();
+        let resolved = resolve_ref_new(&condition, Some(&new_row));
+        assert_eq!(resolved, json!(["missing", "Eq", null]));
+    }
+
+    #[test]
+    fn resolve_ref_new_no_new_row_becomes_null() {
+        let condition = json!(["title", "Eq", {"$ref_new": "title"}]);
+        let resolved = resolve_ref_new(&condition, None);
+        assert_eq!(resolved, json!(["title", "Eq", null]));
+    }
+
+    #[test]
+    fn resolve_ref_new_in_nested_and() {
+        let condition = json!(["And", [["a", "Lt", {"$ref_new": "a"}], ["b", "Eq", 1]]]);
+        let new_row = serde_json::Map::from_iter(vec![("a".into(), json!(10))]);
+        let resolved = resolve_ref_new(&condition, Some(&new_row));
+        assert_eq!(resolved, json!(["And", [["a", "Lt", 10], ["b", "Eq", 1]]]));
+    }
+
+    #[test]
+    fn doc_to_row_includes_id_and_attributes() {
+        let doc = vectorstore_core::models::DocumentResponse {
+            id: "r1".into(),
+            attributes: HashMap::from([
+                ("version".into(), json!(3)),
+                ("title".into(), json!("hello")),
+            ]),
+        };
+        let row = doc_to_row(&doc);
+        assert_eq!(row["id"], "r1");
+        assert_eq!(row["version"], 3);
+        assert_eq!(row["title"], "hello");
+    }
+
+    #[test]
+    fn condition_on_nonexistent_row_evaluates_all_null() {
+        let row = Value::Object(Map::new());
+        // "id" Eq null → true (row doesn't exist).
+        assert!(vectorstore_core::latest_relation::matches_filter(
+            &row,
+            &json!(["id", "Eq", null])
+        )
+        .unwrap());
+        // "version" Gt 1 → false (null not > 1).
+        assert!(!vectorstore_core::latest_relation::matches_filter(
+            &row,
+            &json!(["version", "Gt", 1])
+        )
+        .unwrap());
     }
 }

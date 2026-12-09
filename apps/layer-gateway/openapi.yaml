@@ -3575,10 +3575,14 @@ components:
       description: 'The optional _hevlayer field follows RecordVersionOptions: record
         versioning configuration and a single-row immutable version_id retry key,
         not served on turbopuffer. Native Turbopuffer write body (`upsert_rows`, `patch_rows`,
-        `deletes`, filter writes, copy, branch, schema, encryption, etc.). A schema
-        attribute may declare `embed` as a provider-namespaced model string or extended
-        `{model, dims, attribute, serving, revision, instructions, modality, chunk}`
-        object. The first row write establishing an embedded schema requires `distance_metric`
+        `deletes`, filter writes, copy, branch, schema, encryption, etc.). Conditional
+        write keys (`upsert_condition`, `patch_condition`, `delete_condition`) are
+        filter predicates evaluated against the existing row state before writing.
+        Uses the same filter-expression array syntax as query filters, with an additional
+        `$ref_new` reference to compare against incoming row values. A schema attribute
+        may declare `embed` as a provider-namespaced model string or extended `{model,
+        dims, attribute, serving, revision, instructions, modality, chunk}` object.
+        The first row write establishing an embedded schema requires `distance_metric`
         (Postgres defaults it to `cosine_distance`). `serving.prefer: native` is consumed
         by Layer and the tpuf-compatible fields are forwarded on a Turbopuffer store.
         `turbopuffer` (alias `autoscaler`) and native-on-search are resolved through

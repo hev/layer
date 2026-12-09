@@ -342,3 +342,59 @@ func udfStatusPayload(sweeps int) map[string]interface{} {
 		"rate_window_seconds": 300,
 	}
 }
+
+func TestConditionalWrites(t *testing.T) {
+	ctx := context.Background()
+	var lastBody map[string]interface{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/v2/namespaces/ns" {
+			t.Fatalf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&lastBody); err != nil {
+			t.Fatal(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status": "OK", "rows_affected": 1,
+			"billing": map[string]interface{}{},
+		})
+	}))
+	defer server.Close()
+	client := NewClient(WithBaseURL(server.URL), WithAPIKey("test-key"))
+
+	// upsert_condition with $ref_new.
+	_, err := client.WriteNamespace(ctx, "ns", TurbopufferWriteRequest{
+		"upsert_rows":      []map[string]interface{}{{"id": "r1", "version": 3}},
+		"upsert_condition": []interface{}{"version", "Lt", map[string]interface{}{"$ref_new": "version"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lastBody["upsert_condition"] == nil {
+		t.Fatal("upsert_condition not in request body")
+	}
+
+	// patch_condition.
+	_, err = client.WriteNamespace(ctx, "ns", TurbopufferWriteRequest{
+		"patch_rows":      []map[string]interface{}{{"id": "r1", "version": 10}},
+		"patch_condition": []interface{}{"version", "Lt", map[string]interface{}{"$ref_new": "version"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lastBody["patch_condition"] == nil {
+		t.Fatal("patch_condition not in request body")
+	}
+
+	// delete_condition.
+	_, err = client.WriteNamespace(ctx, "ns", TurbopufferWriteRequest{
+		"deletes":          []interface{}{"r1", "r2"},
+		"delete_condition": []interface{}{"version", "Gte", 5},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lastBody["delete_condition"] == nil {
+		t.Fatal("delete_condition not in request body")
+	}
+}
