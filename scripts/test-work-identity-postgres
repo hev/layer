@@ -31,7 +31,16 @@ fixture_password=$(od -An -N24 -tx1 /dev/urandom | tr -d '[:space:]')
 container=$(POSTGRES_PASSWORD="$fixture_password" timeout 90 docker run --rm --detach \
     --env POSTGRES_PASSWORD \
     --publish "$bind_host::5432" postgres:16)
-trap 'timeout 20 docker stop "$container" >/dev/null' EXIT
+# Cleanup must never change the outcome. A slow `docker stop` under host load
+# used to turn a passing test into exit 124; remove the disposable container
+# outright and keep the script's own exit status.
+cleanup() {
+    local status=$?
+    timeout 20 docker rm -f "$container" >/dev/null 2>&1 ||
+        echo "warning: could not remove disposable Postgres container $container" >&2
+    exit "$status"
+}
+trap cleanup EXIT
 
 for ((attempt=1; attempt<=30; attempt++)); do
     if timeout 3 docker exec "$container" pg_isready -h 127.0.0.1 -U postgres >/dev/null 2>&1; then
