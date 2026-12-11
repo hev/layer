@@ -3,8 +3,6 @@ pub mod blob_store;
 pub mod capabilities;
 pub mod delete_timing;
 pub mod document_cache;
-#[cfg(feature = "embedded-engine")]
-pub mod embedded_search;
 pub mod grouped_aggregate;
 pub mod latest_relation;
 pub mod models;

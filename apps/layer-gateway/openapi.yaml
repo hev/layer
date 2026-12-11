@@ -6724,8 +6724,8 @@ components:
           - search
           - search-embedded
           - pgvector
-          description: 'Store kind. `search-embedded` is available only in the pro
-            image and treats `endpoint.url` as a `file://` or `s3://` dataset root.
+          description: 'Store kind. `search-embedded` is a retired value retained
+            for wire compatibility; gateways reject configurations using this kind.
 
             '
         default:

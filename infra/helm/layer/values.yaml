@@ -508,8 +508,6 @@ vectorStore:
   kind: turbopuffer
   default: true
   endpoint:
-    # When search.enabled=true and this is blank, vectorstore.yaml points at
-    # the in-chart hev search Service.
     url: "https://aws-us-east-1.turbopuffer.com"
     region: aws-us-east-1
   turbopuffer:
@@ -517,8 +515,8 @@ vectorStore:
     orgId: ""
   credential:
     # Upstream data credential. In the default deriveFromStore auth mode,
-    # clients also send this value as the gateway bearer token. For kind=search
-    # and kind=search-embedded, use keys/open inbound auth.
+    # clients also send this value as the gateway bearer token. Stores without
+    # an upstream bearer must use keys/open inbound auth.
     apiKey: ""
     secretKey: turbopuffer-api-key
   inboundAuth:
@@ -560,43 +558,6 @@ license:
     operatorSeconds: ""
     uiSeconds: ""
 
-search:
-  enabled: false
-  image: ""  # required when enabled; use mesh-account ECR, never ghcr.io/hev/*
-  imagePullPolicy: IfNotPresent
-  replicas: 1
-  port: 3000
-  storage:
-    # Defaults to s3://<s3.bucket>/<s3Prefix>. Override only for a different
-    # object-storage root.
-    uri: ""
-    s3Prefix: "search"
-  objectCache:
-    enabled: true
-    hostPath: /mnt/nvme/layer-search-cache
-    bytes: "10737418240"
-    maxEntryBytes: "268435456"
-  keda:
-    enabled: true
-    pollingInterval: 30
-    cooldownPeriod: 300
-    minReplicaCount: 0
-    maxReplicaCount: 3
-    serverAddress: ""
-    # Scale from observed gateway requests routed to a search-backed store.
-    queryWindow: "5m"
-    threshold: "1"
-    activationThreshold: "0"
-  networkPolicy:
-    enabled: true
-  resources:
-    requests:
-      cpu: 250m
-      memory: 512Mi
-      ephemeral-storage: 10Gi
-    limits:
-      memory: 2Gi
-      ephemeral-storage: 40Gi
 
 
 

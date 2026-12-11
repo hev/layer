@@ -4,12 +4,8 @@
 {{- if not (.Values.vectorStore.kind | default "" | trim) }}
 {{- fail "vectorStore.kind is required." }}
 {{- end }}
-{{- $searchServiceUrl := printf "http://%s-search.%s.svc.cluster.local:%d" (include "layer.fullname" .) .Release.Namespace (int .Values.search.port) -}}
 {{- $endpointUrl := .Values.vectorStore.endpoint.url | default "" | trim -}}
 {{- $storeApiKey := .Values.vectorStore.credential.apiKey | default "" | trim -}}
-{{- if and .Values.search.enabled (eq (.Values.vectorStore.kind | default "" | trim) "search") (not $endpointUrl) -}}
-{{- $endpointUrl = $searchServiceUrl -}}
-{{- end -}}
 {{- if not $endpointUrl }}
 {{- fail "vectorStore.endpoint.url is required." }}
 {{- end }}
