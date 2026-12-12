@@ -20,9 +20,6 @@
 {{- if and $surge .Values.metrics.enabled .Values.metrics.embedded (not .Values.metrics.externalEndpoint) }}
 {{- fail "gateway.workload=deployment needs metrics.embedded=false (or metrics.externalEndpoint): the vmsingle sidecar writes a per-pod directory, so every roll would start empty" }}
 {{- end }}
-{{- if not .Values.documentCache.enabled }}
-{{- fail "documentCache.enabled=true is required; legacy aerospike modes were removed" }}
-{{- end }}
 {{- if and .Values.gateway.embed.enabled (not .Values.gateway.embed.image) }}
 {{- fail "gateway.embed.image is required when gateway.embed.enabled=true (customer pull path: hevlayer/layer-embed:<version>)" }}
 {{- end }}
@@ -355,15 +352,17 @@ spec:
             {{- end }}
             - name: LAYER_DRAIN_MARKER_PATH
               value: {{ .Values.gateway.drain.markerPath | quote }}
+            {{- if .Values.documentCache.enabled }}
             - name: AEROSPIKE_HOSTS
               value: "{{ include "layer.fullname" . }}-document-cache:{{ .Values.documentCache.port }}"
             - name: AEROSPIKE_NAMESPACE
               value: {{ .Values.documentCache.namespace | quote }}
             - name: AEROSPIKE_SET_PREFIX
               value: {{ .Values.documentCache.setPrefix | quote }}
-            {{- if and .Values.documentCache.enabled .Values.documentCache.clusterName }}
+            {{- if .Values.documentCache.clusterName }}
             - name: AEROSPIKE_CLUSTER_NAME
               value: {{ .Values.documentCache.clusterName | quote }}
+            {{- end }}
             {{- end }}
             - name: LAYER_SHARD_COUNT
               value: {{ .Values.gateway.shardCount | quote }}

@@ -268,6 +268,8 @@ pub async fn upsert_or_delete(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, AppError> {
+    // Held until this handler returns, so it bounds the whole write.
+    let _write_permit = state.write_admission.try_admit()?;
     #[cfg(feature = "cdc-capture")]
     if let Some(binding) = state
         .cdc_capture

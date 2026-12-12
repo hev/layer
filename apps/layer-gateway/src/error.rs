@@ -34,6 +34,11 @@ pub enum AppError {
     #[error("Service unavailable: {0}")]
     ServiceUnavailable(String),
 
+    /// The gateway's own bounded write admission is full
+    /// (`LAYER_WRITE_MAX_INFLIGHT`). Answered with 503 and `Retry-After`.
+    #[error("Gateway write capacity is saturated; retry after {retry_after_secs}s")]
+    WriteBackpressure { retry_after_secs: u64 },
+
     #[error("Gemma 2 embedding service is unavailable")]
     Gemma2Unavailable,
 
@@ -314,9 +319,13 @@ impl IntoResponse for AppError {
             return response;
         }
 
+        let backpressure_retry_after = match &self {
+            AppError::WriteBackpressure { retry_after_secs } => Some(retry_after_secs.to_string()),
+            _ => None,
+        };
         let retry_after = match &self {
             AppError::RetryableUpstream { retry_after, .. } => retry_after.as_deref(),
-            _ => None,
+            _ => backpressure_retry_after.as_deref(),
         };
         let feature = match &self {
             AppError::UnsupportedByStore { feature, .. } => feature.clone(),
@@ -358,6 +367,14 @@ impl IntoResponse for AppError {
                 StatusCode::SERVICE_UNAVAILABLE,
                 "service_unavailable",
                 msg.clone(),
+                None,
+                None,
+                None,
+            ),
+            AppError::WriteBackpressure { .. } => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "write_backpressure",
+                self.to_string(),
                 None,
                 None,
                 None,

@@ -302,7 +302,9 @@ pub struct AppState {
     /// Names of VectorStores resolved as `kind: search`. Store kinds are
     /// fixed at startup resolution; the request path consults this to apply
     /// backend-specific behavior (the interim fuzziness clamp).
-    pub search_kind_stores: std::collections::HashSet<String>,}
+    pub search_kind_stores: std::collections::HashSet<String>,    /// Opt-in bounded write admission (`LAYER_WRITE_MAX_INFLIGHT`); off by default.
+    pub write_admission: WriteAdmission,
+}
 
 /// Keeps a source write fenced while its Function namespace session is alive.
 #[async_trait]
@@ -379,6 +381,59 @@ impl CacheState {
             CacheState::Warming => "warming",
             CacheState::Warm => "warm",
         }
+    }
+}
+
+/// Gateway-side write back-pressure. Off (unbounded, today's behaviour) unless
+/// `LAYER_WRITE_MAX_INFLIGHT` is a positive number. When every permit is held,
+/// a public write is refused before it touches any store with
+/// `503 Service Unavailable` and `Retry-After`, instead of queueing in memory.
+#[derive(Clone, Debug)]
+pub struct WriteAdmission {
+    permits: Option<Arc<tokio::sync::Semaphore>>,
+    retry_after_secs: u64,
+}
+
+impl Default for WriteAdmission {
+    fn default() -> Self {
+        Self::off()
+    }
+}
+
+impl WriteAdmission {
+    pub const DEFAULT_RETRY_AFTER_SECS: u64 = 1;
+
+    pub fn off() -> Self {
+        Self {
+            permits: None,
+            retry_after_secs: Self::DEFAULT_RETRY_AFTER_SECS,
+        }
+    }
+
+    /// `max_inflight == 0` is off.
+    pub fn bounded(max_inflight: usize, retry_after_secs: u64) -> Self {
+        Self {
+            permits: (max_inflight > 0)
+                .then(|| Arc::new(tokio::sync::Semaphore::new(max_inflight))),
+            retry_after_secs: retry_after_secs.max(1),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.permits.is_some()
+    }
+
+    /// Admit one write or refuse it now. The permit (if any) must be held for
+    /// the whole write.
+    pub fn try_admit(&self) -> Result<Option<tokio::sync::OwnedSemaphorePermit>, error::AppError> {
+        let Some(permits) = &self.permits else {
+            return Ok(None);
+        };
+        permits.clone().try_acquire_owned().map(Some).map_err(|_| {
+            error::AppError::WriteBackpressure {
+                retry_after_secs: self.retry_after_secs,
+            }
+        })
     }
 }
 

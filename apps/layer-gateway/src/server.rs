@@ -431,6 +431,10 @@ pub async fn run_with_options(options: ServerOptions) {
             .filter(|store| store.kind == ResolvedVectorStoreKind::Search)
             .map(|store| store.name.clone())
             .collect(),
+        write_admission: crate::WriteAdmission::bounded(
+            config.write_max_inflight,
+            config.write_retry_after_secs,
+        ),
     });
 
     if let Some(tpuf) = turbopuffer {

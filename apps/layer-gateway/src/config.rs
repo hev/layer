@@ -193,6 +193,11 @@ pub struct Config {
     pub rerank_base_url: String,
     /// `LAYER_RERANK_MAX_INFLIGHT`: provider calls in flight gateway-wide.
     pub rerank_max_inflight: usize,
+    /// `LAYER_WRITE_MAX_INFLIGHT`: public namespace writes admitted at once;
+    /// unset or `0` leaves writes unbounded (the default).
+    pub write_max_inflight: usize,
+    /// `LAYER_WRITE_RETRY_AFTER_SECS`: `Retry-After` on a refused write (default 1).
+    pub write_retry_after_secs: u64,
     /// `LAYER_RERANK_TIMEOUT_MS`: per-call deadline, retries included.
     pub rerank_timeout_ms: u64,
 }
@@ -479,6 +484,15 @@ impl Config {
                 .and_then(|s| s.parse().ok())
                 .filter(|n| *n > 0)
                 .unwrap_or(crate::rerank::DEFAULT_MAX_INFLIGHT),
+            write_max_inflight: env::var("LAYER_WRITE_MAX_INFLIGHT")
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .unwrap_or(0),
+            write_retry_after_secs: env::var("LAYER_WRITE_RETRY_AFTER_SECS")
+                .ok()
+                .and_then(|s| s.trim().parse().ok())
+                .filter(|n| *n > 0)
+                .unwrap_or(crate::WriteAdmission::DEFAULT_RETRY_AFTER_SECS),
             rerank_timeout_ms: env::var("LAYER_RERANK_TIMEOUT_MS")
                 .ok()
                 .and_then(|s| s.parse().ok())
