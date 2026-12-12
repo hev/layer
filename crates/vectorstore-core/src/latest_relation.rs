@@ -809,7 +809,7 @@ pub async fn scan_ordered_partition_projected_strict<C: TurbopufferClient + ?Siz
     budget.validate().map_err(|e| fail(&e))?;
     if budget.consistency != ReadConsistency::Observed {
         return Err(crate::capabilities::unsupported_by_store(
-            "turbopuffer",
+            client.capabilities().kind,
             "latest_by",
             Some("snapshot source consistency is unavailable"),
         ));

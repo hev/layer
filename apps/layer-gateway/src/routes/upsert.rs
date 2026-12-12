@@ -1784,18 +1784,28 @@ async fn evaluate_gateway_conditions(
         HashMap::new()
     };
 
+    // Turbopuffer applies a write to a missing row unconditionally for
+    // upserts and skips it unconditionally for patches and deletes.
     let eval = |stored: Option<&vectorstore_core::models::DocumentResponse>,
                 new_row: Option<&Map<String, Value>>,
-                condition: &Value|
+                condition: &Value,
+                missing: bool|
      -> Result<bool, AppError> {
-        let resolved = resolve_ref_new(condition, new_row);
-        let row = match stored {
-            Some(doc) => doc_to_row(doc),
-            None => Value::Object(Map::new()),
+        let Some(doc) = stored else {
+            return Ok(missing);
         };
-        vectorstore_core::latest_relation::matches_filter(&row, &resolved)
+        let resolved = resolve_ref_new(condition, new_row);
+        vectorstore_core::latest_relation::matches_filter(&doc_to_row(doc), &resolved)
             .map_err(|e| AppError::Validation(format!("condition filter evaluation failed: {e}")))
     };
+    let eval_upsert =
+        |stored: Option<&vectorstore_core::models::DocumentResponse>,
+         new_row: Option<&Map<String, Value>>,
+         condition: &Value| eval(stored, new_row, condition, true);
+    let eval_existing =
+        |stored: Option<&vectorstore_core::models::DocumentResponse>,
+         new_row: Option<&Map<String, Value>>,
+         condition: &Value| eval(stored, new_row, condition, false);
 
     // Filter upsert_rows by upsert_condition.
     if let Some(condition) = &upsert_condition {
@@ -1807,14 +1817,14 @@ async fn evaluate_gateway_conditions(
                     .and_then(|v| id_to_string(v, "upsert_rows").ok());
                 let stored = id.as_ref().and_then(|id| existing.get(id));
                 let new_row = row.as_object();
-                if eval(stored, new_row, condition)? {
+                if eval_upsert(stored, new_row, condition)? {
                     keep.push(row.clone());
                 }
             }
             *rows = keep;
         }
         if let Some(columns) = obj.get_mut("upsert_columns").and_then(Value::as_object_mut) {
-            filter_columns_by_condition(columns, &existing, Some(condition), &eval)?;
+            filter_columns_by_condition(columns, &existing, Some(condition), &eval_upsert)?;
         }
     }
 
@@ -1828,14 +1838,14 @@ async fn evaluate_gateway_conditions(
                     .and_then(|v| id_to_string(v, "patch_rows").ok());
                 let stored = id.as_ref().and_then(|id| existing.get(id));
                 let new_row = row.as_object();
-                if eval(stored, new_row, condition)? {
+                if eval_existing(stored, new_row, condition)? {
                     keep.push(row.clone());
                 }
             }
             *rows = keep;
         }
         if let Some(columns) = obj.get_mut("patch_columns").and_then(Value::as_object_mut) {
-            filter_columns_by_condition(columns, &existing, Some(condition), &eval)?;
+            filter_columns_by_condition(columns, &existing, Some(condition), &eval_existing)?;
         }
     }
 
@@ -1847,7 +1857,7 @@ async fn evaluate_gateway_conditions(
                 let id = id_to_string(id_val, "deletes").ok();
                 let stored = id.as_ref().and_then(|id| existing.get(id));
                 // For deletes, $ref_new resolves to null (no new row).
-                if eval(stored, None, condition)? {
+                if eval_existing(stored, None, condition)? {
                     keep.push(id_val.clone());
                 }
             }

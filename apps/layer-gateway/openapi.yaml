@@ -3519,7 +3519,8 @@ components:
         write keys (`upsert_condition`, `patch_condition`, `delete_condition`) are
         filter predicates evaluated against the existing row state before writing.
         Uses the same filter-expression array syntax as query filters, with an additional
-        `$ref_new` reference to compare against incoming row values. A schema attribute
+        `$ref_new` reference to compare against incoming row values. A missing row
+        is upserted unconditionally and skipped by patches and deletes. A schema attribute
         may declare `embed` as a provider-namespaced model string or extended `{model,
         dims, attribute, serving, revision, instructions, modality, chunk}` object.
         The first row write establishing an embedded schema requires `distance_metric`
