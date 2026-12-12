@@ -64,6 +64,12 @@ variable "system_node_instance_type" {
   default     = "i4i.large"
 }
 
+variable "system_node_role" {
+  description = "layer.hev.dev/node-role label and NoSchedule taint value on the NVMe system node group. `system` for single-pool installs; `nvme` once enable_system_small_node_group carries the add-ons."
+  type        = string
+  default     = "system"
+}
+
 variable "system_node_root_volume_size" {
   description = "Size in GiB of the system node root/image volume"
   type        = number
@@ -254,4 +260,22 @@ variable "system_small_root_volume_size" {
   description = "Size in GiB of the small system node's encrypted gp3 root volume."
   type        = number
   default     = 30
+}
+
+variable "manage_coredns_addon" {
+  description = "When bootstrap_cluster is true, manage CoreDNS as an EKS add-on pinned to layer.hev.dev/node-role=system."
+  type        = bool
+  default     = false
+}
+
+variable "coredns_addon_version" {
+  description = "CoreDNS EKS add-on version. Blank uses the EKS default for kubernetes_version; pin the live version to avoid an upgrade on adoption."
+  type        = string
+  default     = ""
+}
+
+variable "coredns_replicas" {
+  description = "CoreDNS replica count."
+  type        = number
+  default     = 2
 }

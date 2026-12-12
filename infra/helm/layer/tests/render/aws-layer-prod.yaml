@@ -2,6 +2,7 @@
 # with placeholder secrets and ARNs. Used by scripts/helm-aws-render-diff.sh to
 # prove the cloud: azure work leaves the AWS render byte-for-byte unchanged.
 gateway:
+  nodeRole: nvme
   image: 186219257916.dkr.ecr.us-east-1.amazonaws.com/layer-gateway:latest
 dashboard:
   image: 186219257916.dkr.ecr.us-east-1.amazonaws.com/layer-dashboard:latest
@@ -30,7 +31,7 @@ documentCache:
   enabled: true
   keda:
     enabled: true
-  nodeRole: system
+  nodeRole: nvme
   karpenter:
     enabled: false
 workerKarpenter:
@@ -39,3 +40,7 @@ workerKarpenter:
   instanceProfile: layer-prod-karpenter-node
 keys:
   pepper: placeholder-pepper
+metrics:
+  nodeRole: nvme
+localStorage:
+  nodeRoles: [system, nvme]

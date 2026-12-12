@@ -203,13 +203,15 @@ resource "aws_eks_node_group" "system" {
     version = aws_launch_template.system_nodes[0].latest_version
   }
 
+  # `system` on fresh installs. The aws cluster sets `nvme` (prod.tfvars) once
+  # the small system pool takes the add-ons; see README "Node groups".
   labels = {
-    "layer.hev.dev/node-role" = "system"
+    "layer.hev.dev/node-role" = var.system_node_role
   }
 
   taint {
     key    = "layer.hev.dev/node-role"
-    value  = "system"
+    value  = var.system_node_role
     effect = "NO_SCHEDULE"
   }
 

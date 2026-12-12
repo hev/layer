@@ -37,7 +37,7 @@ With `bootstrap_cluster = true` Terraform manages two EKS node groups:
 
 | Node group | Default | Label / taint `layer.hev.dev/node-role` |
 |---|---|---|
-| `system-*` | `system_node_instance_type` (`i4i.large`), local NVMe RAID0 at `/mnt/k8s-disks/0` | `system` |
+| `system-*` | `system_node_instance_type` (`i4i.large`), local NVMe RAID0 at `/mnt/k8s-disks/0` | `system_node_role` (`system`; `nvme` on the aws cluster) |
 | `system-small-*` | off; `enable_system_small_node_group = true` adds 1-2 on-demand `t3a.medium` (`system_small_*` variables) | `system_small_node_role` (`system`) |
 
 The small pool exists so cluster add-ons (CoreDNS, Karpenter, the ALB
@@ -47,6 +47,13 @@ values change to `AL2023_ARM_64_STANDARD` plus an arm64 instance type such as
 `t4g.medium`. Turn it on only after the NVMe node group is relabelled away from
 `system`: while both carry `system`, a hostPath pod pinned to `system` can
 reschedule onto the small node and start with an empty directory.
+
+Cluster add-ons already select `system`: Karpenter and the ALB controller
+through `scripts/deploy-karpenter.sh` and `scripts/deploy-lb-controller.sh`,
+the EBS and EFS CSI controllers through their add-on `configuration_values`,
+and CoreDNS through `aws_eks_addon.coredns` (`coredns.tf`,
+`manage_coredns_addon = true`). They follow `system` to the small pool with
+no manifest change.
 
 `prod.tfvars` holds the non-secret inputs for the `aws` cluster (EKS
 `layer-prod`): `terraform plan -var-file=prod.tfvars`. Keep it in step with
