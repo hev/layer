@@ -7,9 +7,6 @@ pub mod grouped_aggregate;
 pub mod latest_relation;
 pub mod models;
 pub mod namespace_pattern;
-#[cfg(feature = "pgvector")]
-pub mod pgvector;
-pub mod pgvector_capabilities;
 pub mod s3;
 pub mod search;
 pub mod search_profile;

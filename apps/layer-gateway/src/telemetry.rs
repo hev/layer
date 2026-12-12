@@ -647,7 +647,7 @@ mod tests {
         Telemetry::new(
             "http://127.0.0.1:9".to_string(),
             None,
-            vec!["pgvector".to_string()],
+            vec!["turbopuffer".to_string()],
             counters,
         )
         .expect("telemetry client")
@@ -707,7 +707,7 @@ mod tests {
         assert_eq!(
             payload["properties"],
             json!({
-                "backendKinds": ["pgvector"],
+                "backendKinds": ["turbopuffer"],
                 "distribution": "kit",
                 "distributionVersion": "0.3.3",
                 "featureTouches": TelemetryCounterSnapshot::default(),

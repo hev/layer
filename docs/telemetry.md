@@ -15,7 +15,7 @@ Telemetry events are sent to `https://telemetry.hevlayer.com`.
 ## Events
 
 - `gateway_started`: gateway version, anonymous instance ID, and the backend
-  kinds the gateway serves (`pgvector`, `turbopuffer`, `search`).
+  kinds the gateway serves (`turbopuffer`, `search`).
 - `gateway_heartbeat`: the same fields, plus:
   - `featureTouches`: counters since startup for feature families, such as
     automatic routing, hybrid/RRF, fuzzy surfacing, facets, scans, federated

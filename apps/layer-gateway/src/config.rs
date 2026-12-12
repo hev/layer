@@ -564,7 +564,6 @@ fn default_store_json() -> Option<String> {
         env::var("TURBOPUFFER_API_KEY").ok().as_deref(),
         env::var("TPUF_URL").ok().as_deref(),
         env::var("TURBOPUFFER_REGION").ok().as_deref(),
-        env::var("PGVECTOR_URL").ok().as_deref(),
     ) {
         Ok(store) => Some(store.to_string()),
         Err(message) => {
@@ -583,14 +582,11 @@ export TURBOPUFFER_API_KEY=<your turbopuffer API key> and start the gateway agai
 
 /// The CE default store: the user's turbopuffer account. A gateway with no
 /// key and no explicit store refuses to start rather than inventing one.
-/// `PGVECTOR_URL` remains an explicit opt-in for the `pgvector` store kind;
-/// nothing selects it implicitly.
 #[cfg(not(feature = "pro"))]
 fn ce_default_store_json(
     api_key: Option<&str>,
     tpuf_url: Option<&str>,
     region: Option<&str>,
-    pgvector_url: Option<&str>,
 ) -> Result<serde_json::Value, &'static str> {
     let non_empty = |value: Option<&str>| {
         value
@@ -614,12 +610,6 @@ fn ce_default_store_json(
             "endpoint": endpoint,
             "credential": {"apiKey": key},
             "inboundAuth": {"mode": "deriveFromStore"}
-        }}))
-    } else if let Some(url) = non_empty(pgvector_url) {
-        Ok(serde_json::json!({"default": {
-            "kind": "pgvector",
-            "endpoint": {"url": url},
-            "inboundAuth": {"mode": "open"}
         }}))
     } else {
         Err(CE_MISSING_TURBOPUFFER_KEY)
@@ -882,7 +872,7 @@ mod tests {
             Some("tpuf-valid"),
             Some("invalid-but-set"),
         ] {
-            let store = super::ce_default_store_json(key, Some("http://upstream:8081"), None, None);
+            let store = super::ce_default_store_json(key, Some("http://upstream:8081"), None);
             if key.is_some_and(|key| !key.trim().is_empty()) {
                 let store = store.unwrap();
                 assert_eq!(store["default"]["kind"], "turbopuffer");
@@ -901,33 +891,6 @@ mod tests {
         let message = super::CE_MISSING_TURBOPUFFER_KEY;
         assert!(!message.contains('\n'));
         assert!(message.contains("export TURBOPUFFER_API_KEY="));
-    }
-
-    #[cfg(not(feature = "pro"))]
-    #[test]
-    fn ce_pgvector_store_requires_an_explicit_url() {
-        let store = super::ce_default_store_json(
-            Some(" "),
-            None,
-            None,
-            Some("postgresql://layer@db:5432/layer"),
-        )
-        .unwrap();
-        assert_eq!(store["default"]["kind"], "pgvector");
-        assert_eq!(
-            store["default"]["endpoint"]["url"],
-            "postgresql://layer@db:5432/layer"
-        );
-        assert_eq!(store["default"]["inboundAuth"]["mode"], "open");
-        // A key always wins over an explicit pgvector URL.
-        let store = super::ce_default_store_json(
-            Some("tpuf-valid"),
-            None,
-            None,
-            Some("postgresql://layer@db:5432/layer"),
-        )
-        .unwrap();
-        assert_eq!(store["default"]["kind"], "turbopuffer");
     }
 
     #[test]

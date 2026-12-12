@@ -141,17 +141,13 @@ same mount through an override file.
 and the verified artifact recipe. Build context is `apps/layer-embed`. The final
 nonroot image contains the binary and model/license files, with no Python or
 package installer. No image is built or published by native tests. CI's
-`gateway-mirror` job builds the image from the staged public tree with Docker buildx on Oven
-(build-only, then `--load` for the Compose gate); `pgvector / phase-one` runs
-`scripts/test-ce-embed.py`, the RFC 0120 cold Compose gate with every network
-internal (ready within budget, private network only, no outbound connect,
-discovery and inference for both models, gateway reachability, restart). The
+`gateway-mirror` job builds the image from the staged public tree with Docker buildx on Oven. The
 release train publishes `hevlayer/layer-embed:X.Y.Z` for linux/amd64 and
 linux/arm64 next to the gateway image, never to ghcr.io.
 
 The later gateway stage must implement the shared HTTP provider (also used by
 LYR-113), gateway-owned purpose/cache identity, immutable profile pins, default-off
-`local-embedding`, RFC 0118 pgvector correctness and LYR-116 shared local chunking.
+`local-embedding` and LYR-116 shared local chunking.
 The sidecar stays one input to one vector. Existing `embed`/`Embed` spelling,
 `prefer: local` and the `lattice` alias remain gateway concerns. Correct the public
 model/menu, sidecar-weight, mount and Postgres/chunk documentation only when that

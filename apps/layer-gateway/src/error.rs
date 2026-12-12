@@ -583,17 +583,16 @@ impl IntoResponse for AppError {
 mod capability_tests {
     use super::*;
     use vectorstore_core::capabilities::WireFeature;
-    use vectorstore_core::pgvector_capabilities::PGVECTOR_CAPABILITIES;
 
     #[tokio::test]
     async fn declared_unsupported_feature_keeps_the_existing_422_wire_shape() {
-        let error = PGVECTOR_CAPABILITIES
+        let error = vectorstore_core::capabilities::UNDECLARED
             .require(WireFeature::MultiQuery)
             .unwrap_err();
         assert!(AppError::is_store_support_error(&error));
         let response = AppError::from_store_support_error(
             error,
-            Some("pgvector".into()),
+            Some("undeclared".into()),
             Some("batchQueryNamespace".into()),
         )
         .into_response();
@@ -603,9 +602,12 @@ mod capability_tests {
             .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(body["error"], "UnsupportedByStore");
-        assert_eq!(body["store"], "pgvector");
+        assert_eq!(body["store"], "undeclared");
         assert_eq!(body["route"], "batchQueryNamespace");
-        assert_eq!(body["message"], "UnsupportedByStore: pgvector: multi_query");
+        assert_eq!(
+            body["message"],
+            "UnsupportedByStore: undeclared: multi_query"
+        );
         assert_eq!(body["feature"], "multi_query");
     }
 
@@ -635,10 +637,10 @@ mod capability_tests {
     #[tokio::test]
     async fn gateway_originated_rejection_names_its_feature() {
         let response = AppError::unsupported_feature(
-            "pgvector",
+            "undeclared",
             Some("queryNamespace".into()),
             "fuzzy",
-            "phase-one hybrid requires fuzziness: 0",
+            "fuzziness must be zero",
         )
         .into_response();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -648,7 +650,7 @@ mod capability_tests {
         assert_eq!(body["feature"], "fuzzy");
         assert_eq!(
             body["message"],
-            "UnsupportedByStore: pgvector: fuzzy: phase-one hybrid requires fuzziness: 0"
+            "UnsupportedByStore: undeclared: fuzzy: fuzziness must be zero"
         );
     }
 }

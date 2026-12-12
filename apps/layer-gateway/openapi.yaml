@@ -26,7 +26,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Inspect a CDC binding and blocked readiness
       description: 'Pro only. Requires a Layer key with read scope on both VectorStores
         for every namespace in the binding. Observe requires source read grants for
@@ -79,7 +78,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       parameters:
       - name: binding
         in: path
@@ -127,7 +125,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       parameters:
       - name: binding
         in: path
@@ -173,11 +170,8 @@ paths:
     get:
       operationId: listRecordVersions
       summary: List immutable record revisions
-      description: 'Not served on turbopuffer: the gateway returns 422 UnsupportedByStore.
-        Requires opt-in versioning on an empty namespace. Retained revisions never
-        enter search candidate retrieval. History is retained until namespace deletion.
-        Activation requires an exact current version expectation and commits pointer,
-        searchable content and event atomically.
+      description: 'No current store supports record versioning. The gateway returns
+        422 UnsupportedByStore.
 
         '
       tags:
@@ -185,7 +179,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: unsupported
         search: unsupported
-        pgvector: supported
       parameters:
       - "$ref": "#/components/parameters/namespace"
       - name: id
@@ -225,11 +218,8 @@ paths:
     get:
       operationId: getRecordVersion
       summary: Retrieve an immutable record revision
-      description: 'Not served on turbopuffer: the gateway returns 422 UnsupportedByStore.
-        Requires opt-in versioning on an empty namespace. Retained revisions never
-        enter search candidate retrieval. History is retained until namespace deletion.
-        Activation requires an exact current version expectation and commits pointer,
-        searchable content and event atomically.
+      description: 'No current store supports record versioning. The gateway returns
+        422 UnsupportedByStore.
 
         '
       tags:
@@ -237,7 +227,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: unsupported
         search: unsupported
-        pgvector: supported
       parameters:
       - "$ref": "#/components/parameters/namespace"
       - name: id
@@ -270,11 +259,8 @@ paths:
     get:
       operationId: listRecordActivations
       summary: List record activation events
-      description: 'Not served on turbopuffer: the gateway returns 422 UnsupportedByStore.
-        Requires opt-in versioning on an empty namespace. Retained revisions never
-        enter search candidate retrieval. History is retained until namespace deletion.
-        Activation requires an exact current version expectation and commits pointer,
-        searchable content and event atomically.
+      description: 'No current store supports record versioning. The gateway returns
+        422 UnsupportedByStore.
 
         '
       tags:
@@ -282,7 +268,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: unsupported
         search: unsupported
-        pgvector: supported
       parameters:
       - "$ref": "#/components/parameters/namespace"
       - name: id
@@ -322,11 +307,8 @@ paths:
     post:
       operationId: activateRecordVersion
       summary: Activate or restore a retained revision atomically
-      description: 'Not served on turbopuffer: the gateway returns 422 UnsupportedByStore.
-        Requires opt-in versioning on an empty namespace. Retained revisions never
-        enter search candidate retrieval. History is retained until namespace deletion.
-        Activation requires an exact current version expectation and commits pointer,
-        searchable content and event atomically.
+      description: 'No current store supports record versioning. The gateway returns
+        422 UnsupportedByStore.
 
         '
       tags:
@@ -334,7 +316,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: unsupported
         search: unsupported
-        pgvector: supported
       parameters:
       - "$ref": "#/components/parameters/namespace"
       - name: id
@@ -370,7 +351,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Fetch a single document by ID
       description: |
         Retrieve a document by ID. On Aerospike cache miss, Hevlayer fetches the document from the namespace's configured VectorStore, writes it into Aerospike, and returns it.
@@ -431,7 +411,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Fetch multiple documents by ID
       description: |
         Batch retrieve documents by ID. On Aerospike cache miss, Hevlayer fetches missing documents from the namespace's configured VectorStore, writes them into Aerospike, and returns found documents plus a list of true upstream misses.
@@ -483,7 +462,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Store a namespace blob
       description: 'Store opaque bytes durably under a content-addressed sha256 key.
         A store with native bytes holds the blob itself (turbopuffer up to 6 MiB);
@@ -548,7 +526,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Issue a private S3 PUT grant for staged video
       description: Requires a verified namespace write key and an S3 object store
         with a resolved signing region. Upload the original bytes using the returned
@@ -589,7 +566,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Validate and publish a staged video
       description: Requires a verified namespace write key. Validates the staged object's
         declared size, SHA-256 and video container metadata before promoting it into
@@ -634,7 +610,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Fetch a namespace blob
       description: 'Serve immutable blob bytes by sha256. When the Aerospike cache
         is configured the gateway reads it first; on a miss it reads the namespace''s
@@ -696,7 +671,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       x-turbopuffer-key: GET /v1/namespaces/{namespace}/hint_cache_warm
       summary: Warm namespace caches
       description: 'Turbopuffer-compatible warm-cache endpoint. With no query parameters,
@@ -796,7 +770,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       x-turbopuffer-key: GET /v1/namespaces
       summary: List Turbopuffer namespaces
       description: Raw Turbopuffer-compatible namespace listing passthrough.
@@ -840,7 +813,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       x-turbopuffer-key: GET /v1/namespaces/{namespace}/schema
       summary: Get Turbopuffer namespace schema
       tags:
@@ -866,7 +838,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       x-turbopuffer-key: POST /v1/namespaces/{namespace}/schema
       summary: Update Turbopuffer namespace schema
       tags:
@@ -899,7 +870,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       x-turbopuffer-key: GET /v1/namespaces/{namespace}/metadata
       summary: Get Turbopuffer v1 namespace metadata
       tags:
@@ -925,7 +895,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       x-turbopuffer-key: PATCH /v1/namespaces/{namespace}/metadata
       summary: Update Turbopuffer namespace metadata
       description: Raw passthrough for upstream metadata configuration, currently
@@ -960,7 +929,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       x-turbopuffer-key: POST /v1/namespaces/{namespace}/_debug/recall
       summary: Evaluate Turbopuffer recall
       tags:
@@ -993,7 +961,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Materialize a snapshot for a field
       description: 'Create an on-demand snapshot job for one field. Jobs that resolve
         to `source: origin` use the same bounded shard fan-out as origin scans, with
@@ -1039,7 +1006,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Get snapshot policy
       description: 'Return the API-managed snapshot policy for a namespace. The JSON
         shape mirrors `Index.spec.snapshot`: `facetFields`, `interval`, and `retention`.
@@ -1067,7 +1033,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Set snapshot policy
       description: 'Set the API-managed snapshot policy for a namespace. This is the
         shared-gateway/API-only entry point for the same policy shape carried by `Index.spec.snapshot`.
@@ -1111,7 +1076,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: List snapshot jobs
       tags:
       - snapshots
@@ -1130,7 +1094,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Get snapshot job status
       tags:
       - snapshots
@@ -1156,7 +1119,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Warm the Aerospike cache
       description: 'Starts an asynchronous warm job that pages through Turbopuffer
         and batch-populates the Aerospike cache.
@@ -1199,7 +1161,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: List warm jobs
       tags:
       - cache
@@ -1218,7 +1179,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Get warm job status
       tags:
       - cache
@@ -1244,7 +1204,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: unsupported
-        pgvector: unsupported
       summary: Read a complete bounded projected source
       description: 'Synchronously acquires every projected revision with shared namespace
         shard fanout (ordinary default 8), global row/decoded-byte budgets and query
@@ -1292,7 +1251,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Create a scan (filter, full-text, or radius)
       description: |
         On-demand row selection over a namespace. A scan picks rows by one of three selectors and returns their IDs (`mode: ids`, async job), their count (`mode: count`, synchronous), or the distinct values of one attribute `field` with per-value counts (`mode: values`, async job):
@@ -1376,7 +1334,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: List ID and values scan jobs
       tags:
       - scans
@@ -1395,7 +1352,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Get scan status
       tags:
       - scans
@@ -1420,7 +1376,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Delete scan state
       tags:
       - scans
@@ -1446,7 +1401,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Get scan IDs or values
       tags:
       - scans
@@ -1492,7 +1446,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: approximate
-        pgvector: approximate
       x-turbopuffer-key: POST /v2/namespaces/{namespace}
       x-hevlayer-client-aliases:
       - operationId: branchNamespace
@@ -1576,7 +1529,7 @@ paths:
                 "$ref": "#/components/schemas/Error"
         '422':
           description: 'Validation error; `UnsupportedByStore` for a feature the store
-            lacks, such as `branch_from_namespace` on pgvector; or `BranchAcrossStores`
+            lacks, such as `branch_from_namespace` on hev search; or `BranchAcrossStores`
             when source and target resolve to different VectorStores
 
             '
@@ -1625,7 +1578,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       x-turbopuffer-key: DELETE /v2/namespaces/{namespace}
       summary: Delete a namespace
       description: 'A vectorstore `mint` credential may delete only namespaces within
@@ -1708,7 +1660,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       summary: Bulk import Arrow IPC rows
       description: 'Forward an Arrow IPC stream to a backend bulk import path. Search-backed
         VectorStores map this to `POST /ns/{namespace}/import` and return the backend''s
@@ -1774,7 +1725,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: approximate
       x-turbopuffer-key: POST /v2/namespaces/{namespace}/query
       summary: Query a namespace with a raw Turbopuffer request
       description: 'Passthrough for upstream Turbopuffer query bodies, including `rank_by`,
@@ -1871,7 +1821,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: approximate
       x-hevlayer-client-aliases:
       - operationId: batchQueryNamespace
         upstreamKey: POST /v2/namespaces/{namespace}/query?stainless_overload=multiQuery
@@ -2054,7 +2003,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: approximate
         search: unsupported
-        pgvector: unsupported
       summary: Aggregate complete latest whole-row winners before predicates
       description: 'Bounded source scan inside Layer, with declarative winner ordering,
         post-selection predicates, and Count/Sum. Turbopuffer supports strong individual
@@ -2103,7 +2051,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: unsupported
       x-turbopuffer-key: POST /v2/namespaces/{namespace}/explain_query
       summary: Explain a Turbopuffer query plan
       description: Raw Turbopuffer-compatible query-plan explanation passthrough.
@@ -2137,7 +2084,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: List namespaces
       description: List namespaces with optional prefix filter and cursor pagination.
       tags:
@@ -2182,7 +2128,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       x-turbopuffer-key: GET /v2/namespaces/{namespace}/metadata
       summary: Get namespace metadata
       description: 'Get metadata for a namespace including schema, row counts, byte
@@ -2239,7 +2184,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Get the capabilities of a namespace's store
       description: 'Report what the VectorStore behind this namespace supports: every
         wire feature, both hybrid query routes, and the schema limits the store enforces.
@@ -2333,7 +2277,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Read pro license state
       description: 'Returns the pro gateway''s local license projection. This endpoint
         is an oracle for dashboard and release-gate tests; it never phones home and
@@ -2656,7 +2599,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: List VectorStores
       description: 'List declared VectorStore resources from the configured resource
         namespace. The response is a credential-safe projection: it includes Secret
@@ -2684,7 +2626,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Get a VectorStore
       description: 'Get one credential-safe VectorStore projection. `turbopufferUrl`
         is present only when `spec.turbopuffer.orgId` is set. Requires read scope.
@@ -2719,7 +2660,6 @@ paths:
       x-hevlayer-store-support:
         turbopuffer: supported
         search: supported
-        pgvector: supported
       summary: Get the capabilities of a VectorStore
       description: 'Same report as `GET /v2/namespaces/{namespace}/capabilities`,
         addressed by VectorStore name. Requires read scope.
@@ -6157,7 +6097,7 @@ components:
         age_seconds:
           type: number
           description: 'Seconds since the row''s write stamp. Present on Turbopuffer-backed
-            namespaces; absent on hev search and pgvector.
+            namespaces; absent on hev search.
 
             '
     SearchRoutingEcho:
@@ -6539,8 +6479,8 @@ components:
         kind:
           type: string
           description: 'Configured store kind, for example `turbopuffer`, `search`,
-            `search-embedded`, or `pgvector`. Informational: branch on the report,
-            not on this value.
+            or `search-embedded`. Informational: branch on the report, not on this
+            value.
 
             '
     CapabilityFeature:
@@ -6723,7 +6663,6 @@ components:
           - turbopuffer
           - search
           - search-embedded
-          - pgvector
           description: 'Store kind. `search-embedded` is a retired value retained
             for wire compatibility; gateways reject configurations using this kind.
 

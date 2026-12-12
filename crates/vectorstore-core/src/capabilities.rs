@@ -494,74 +494,8 @@ pub const SCHEMA_FIELDS: &[(&str, &[(&str, WireFeature)])] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pgvector_capabilities::PGVECTOR_CAPABILITIES;
     use crate::search::{HttpSearchClient, SEARCH_CAPABILITIES};
     use crate::turbopuffer::{HttpTurbopufferClient, TurbopufferClient, TURBOPUFFER_CAPABILITIES};
-
-    #[test]
-    fn phase_one_is_an_explicit_allowlist() {
-        use WireFeature::*;
-        let allowed = [
-            NamespaceCrud,
-            UpsertRows,
-            UpsertColumns,
-            DeleteIds,
-            Fetch,
-            Dense,
-            DistanceMetric,
-            Fts,
-            Hybrid,
-            Projection,
-            ScalarFilters,
-            NotFilters,
-            ArrayFilters,
-            OrderedScan,
-            ConditionalWrites,
-            PatchRows,
-            PatchColumns,
-            DeleteByFilter,
-            Collapse,
-        ];
-        // Served with the limits stated in the cell: HybridText with
-        // fuzziness 0, any number of text fields but one vector field, and
-        // gateway-served embed on one attribute (RFC 0118 step C).
-        let approximate = [Hybrid, MultipleFields, Embed, Search];
-        for &feature in WireFeature::ALL {
-            let coverage = PGVECTOR_CAPABILITIES.get(feature);
-            assert_eq!(
-                coverage.support,
-                if approximate.contains(&feature) {
-                    Support::Approximate
-                } else if allowed.contains(&feature) {
-                    Support::Supported
-                } else {
-                    Support::Unsupported
-                },
-                "{}",
-                feature.id()
-            );
-            assert!(
-                coverage.support != Support::Approximate || !coverage.note.is_empty(),
-                "{}: approximate coverage states its limits",
-                feature.id()
-            );
-            assert_eq!(
-                PGVECTOR_CAPABILITIES.require(feature).is_ok(),
-                allowed.contains(&feature) || approximate.contains(&feature)
-            );
-        }
-        // RFC 0117 declarations table, pgvector row, after LYR-87 and RFC
-        // 0118 step C.
-        let limits = PGVECTOR_CAPABILITIES.limits;
-        assert_eq!(
-            limits.embed.support,
-            PGVECTOR_CAPABILITIES.get(Embed).support
-        );
-        assert_eq!(limits.embed.support, Support::Approximate);
-        assert_eq!(limits.max_gateway_embed_attributes, Some(1));
-        assert_eq!(limits.max_full_text_search_fields, None);
-        assert_eq!(limits.max_vector_fields, Some(1));
-    }
 
     /// RFC 0116's S3 Vectors / Pinecone row. Neither adapter exists; what
     /// holds the row is that the gate is generic: any store that does not
@@ -583,11 +517,7 @@ mod tests {
             .to_string()
             .contains("UnsupportedByStore: s3vectors: search_endpoint"));
         assert!(UNDECLARED.require(WireFeature::Search).is_err());
-        for store in [
-            TURBOPUFFER_CAPABILITIES,
-            SEARCH_CAPABILITIES,
-            PGVECTOR_CAPABILITIES,
-        ] {
+        for store in [TURBOPUFFER_CAPABILITIES, SEARCH_CAPABILITIES] {
             assert!(store.require(WireFeature::Search).is_ok(), "{}", store.kind);
         }
     }

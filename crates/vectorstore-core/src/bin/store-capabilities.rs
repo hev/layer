@@ -1,7 +1,6 @@
 //! Regenerate with scripts/generate-store-capabilities; CI checks the diff.
 use serde_json::{json, Value};
 use vectorstore_core::capabilities::{HybridRoute, WireFeature, SCHEMA_FIELDS};
-use vectorstore_core::pgvector_capabilities;
 use vectorstore_core::search::HttpSearchClient;
 use vectorstore_core::turbopuffer::{HttpTurbopufferClient, TurbopufferClient};
 
@@ -34,7 +33,6 @@ fn main() {
     let stores = [
         HttpTurbopufferClient::new("", "http://localhost").capabilities(),
         HttpSearchClient::new(None, "http://localhost").capabilities(),
-        pgvector_capabilities::capabilities(),
     ];
     let features: Vec<Value> = WireFeature::ALL.iter().map(|&feature| {
         let coverage: serde_json::Map<String, Value> = stores.iter().map(|store| {

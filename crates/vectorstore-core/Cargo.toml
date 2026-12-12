@@ -4,8 +4,7 @@ version.workspace = true
 edition = "2021"
 
 [features]
-default = ["pgvector"]
-pgvector = ["dep:sqlx"]
+default = []
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("kube"))'] }
@@ -26,7 +25,6 @@ serde_yaml = "0.9"
 thiserror = "2"
 tokio = { version = "1", features = ["macros", "sync", "time"] }
 
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres", "json"], optional = true }
 sha2 = "0.10"
 percent-encoding = "2"
 

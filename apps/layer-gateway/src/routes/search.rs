@@ -308,7 +308,7 @@ pub(crate) struct SearchSchema {
 }
 
 /// Read the two attribute sets out of a store's metadata body. Turbopuffer
-/// (and pgvector) report `schema` as an object keyed by attribute; hev search
+/// reports `schema` as an object keyed by attribute; hev search
 /// reports a field list and has one full-text column, `text`.
 pub(crate) fn schema_from_metadata(metadata: &Value, search_store: bool) -> SearchSchema {
     let mut schema = SearchSchema::default();
@@ -465,7 +465,7 @@ pub(crate) struct LegPlanBuilder {
     bm25: Vec<SearchLeg>,
     /// One queue per attribute, drained round-robin.
     fuzzy: Vec<Vec<SearchLeg>>,
-    /// Legs a store cannot serve at all (pgvector fuzzy).
+    /// Legs a store cannot serve at all.
     unsupported: usize,
 }
 

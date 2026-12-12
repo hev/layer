@@ -1,44 +1,24 @@
-//! Store-owned record history: no cached projection may decide activation.
+//! Keep the existing 422 contract for reserved record-history routes and writes.
 use crate::{error::AppError, AppState};
-use axum::{
-    extract::{OriginalUri, Path, State},
-    response::Response,
-    Json,
-};
-use serde_json::Value;
+use axum::extract::{Path, State};
 use std::sync::Arc;
 
-pub(crate) fn require_store(state: &AppState, namespace: &str) -> Result<(), AppError> {
+pub(crate) fn unsupported(state: &AppState, namespace: &str) -> AppError {
     let kind = state
         .turbopuffer()
         .capabilities_for_namespace(namespace)
         .kind;
-    if kind != "pgvector" {
-        return Err(AppError::UnsupportedByStore {
-            store: Some(kind.into()),
-            route: None,
-            feature: Some("record_versioning".into()),
-            message: "record_versioning requires pgvector".into(),
-        });
+    AppError::UnsupportedByStore {
+        store: Some(kind.into()),
+        route: None,
+        feature: Some("record_versioning".into()),
+        message: "record_versioning is unsupported by this store".into(),
     }
-    Ok(())
 }
 
-pub async fn read(
+pub async fn reject(
     State(state): State<Arc<AppState>>,
     Path(params): Path<Vec<String>>,
-    OriginalUri(uri): OriginalUri,
-) -> Result<Response, AppError> {
-    require_store(&state, &params[0])?;
-    super::turbopuffer::passthrough(state, "GET", uri.path(), uri.query(), None).await
-}
-
-pub async fn activate(
-    State(state): State<Arc<AppState>>,
-    Path(params): Path<Vec<String>>,
-    OriginalUri(uri): OriginalUri,
-    Json(body): Json<Value>,
-) -> Result<Response, AppError> {
-    require_store(&state, &params[0])?;
-    super::turbopuffer::passthrough(state, "POST", uri.path(), uri.query(), Some(body)).await
+) -> AppError {
+    unsupported(&state, &params[0])
 }

@@ -1241,19 +1241,19 @@ pub fn build_router_with_mcp(state: Arc<AppState>, mcp: Option<Arc<mcp::McpRegis
         )
         .route(
             "/v2/namespaces/{namespace}/records/{id}/versions",
-            get(routes::record_versions::read),
+            get(routes::record_versions::reject),
         )
         .route(
             "/v2/namespaces/{namespace}/records/{id}/versions/{version_id}",
-            get(routes::record_versions::read),
+            get(routes::record_versions::reject),
         )
         .route(
             "/v2/namespaces/{namespace}/records/{id}/activations",
-            get(routes::record_versions::read),
+            get(routes::record_versions::reject),
         )
         .route(
             "/v2/namespaces/{namespace}/records/{id}/activate",
-            post(routes::record_versions::activate),
+            post(routes::record_versions::reject),
         )
         .route(
             "/v2/namespaces/{namespace}/init",

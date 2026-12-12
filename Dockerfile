@@ -30,7 +30,7 @@ RUN --mount=type=cache,id=${CARGO_CACHE_SCOPE}-cargo-home,target=/var/cache/laye
       arm64) target=aarch64-unknown-linux-gnu; export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig ;; \
       *) echo "unsupported architecture: $TARGETARCH" >&2; exit 1 ;; \
     esac; \
-    cargo build --locked --release --target "$target" -p hevlayer-gateway --bin hevlayer-gateway --features pgvector \
+    cargo build --locked --release --target "$target" -p hevlayer-gateway --bin hevlayer-gateway \
     && mkdir /out && cp /app/target/"$target"/release/hevlayer-gateway /out/
 
 FROM debian:bookworm-slim

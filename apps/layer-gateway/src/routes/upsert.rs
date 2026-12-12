@@ -340,7 +340,9 @@ pub(crate) async fn write_namespace(
     }
     state.refuse_captured_write(&namespace)?;
     if body.get("_hevlayer").is_some() {
-        crate::routes::record_versions::require_store(&state, &namespace)?;
+        return Err(crate::routes::record_versions::unsupported(
+            &state, &namespace,
+        ));
     }
     let reconcile_lock = state
         .reconcile_locks
