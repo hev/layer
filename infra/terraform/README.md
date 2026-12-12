@@ -31,6 +31,27 @@ terraform init -backend-config=backend.hcl
 make init TF_BACKEND_CONFIG=backend.hcl
 ```
 
+## Node groups
+
+With `bootstrap_cluster = true` Terraform manages two EKS node groups:
+
+| Node group | Default | Label / taint `layer.hev.dev/node-role` |
+|---|---|---|
+| `system-*` | `system_node_instance_type` (`i4i.large`), local NVMe RAID0 at `/mnt/k8s-disks/0` | `system` |
+| `system-small-*` | off; `enable_system_small_node_group = true` adds 1-2 on-demand `t3a.medium` (`system_small_*` variables) | `system_small_node_role` (`system`) |
+
+The small pool exists so cluster add-ons (CoreDNS, Karpenter, the ALB
+controller, the EBS/EFS CSI controllers) can leave the NVMe node. It is x86
+today (`system_small_ami_type = "AL2023_x86_64_STANDARD"`); Graviton is a
+values change to `AL2023_ARM_64_STANDARD` plus an arm64 instance type such as
+`t4g.medium`. Turn it on only after the NVMe node group is relabelled away from
+`system`: while both carry `system`, a hostPath pod pinned to `system` can
+reschedule onto the small node and start with an empty directory.
+
+`prod.tfvars` holds the non-secret inputs for the `aws` cluster (EKS
+`layer-prod`): `terraform plan -var-file=prod.tfvars`. Keep it in step with
+the live cluster; the public CE mirror drops it.
+
 ## Cluster storage
 
 The i4i system node's instance-store devices are combined as RAID0 by nodeadm

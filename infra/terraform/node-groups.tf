@@ -227,3 +227,118 @@ resource "aws_eks_node_group" "system" {
     create_before_destroy = true
   }
 }
+
+################################################################################
+# Small `system` pool for cluster add-ons (retopology Stage 1, board memo #12)
+#
+# CoreDNS, Karpenter, the ALB controller and the EBS/EFS CSI controllers select
+# layer.hev.dev/node-role=system. Today that is the i4i NVMe node above. Once
+# that node is relabelled `nvme` (a separate, gated change), this pool is the
+# only `system` pool and the add-ons land here without any manifest change.
+#
+# Apply order matters: while both pools carry node-role=system, a hostPath pod
+# pinned to `system` (gateway queue Postgres and vmsingle sidecar, the Aerospike
+# document cache) could reschedule onto this node and start with an empty
+# directory. Apply this together with, or after, the i4i relabel.
+#
+# x86 first (t3a.medium, AL2023_x86_64_STANDARD): several Layer images are
+# amd64-only. Graviton is a values change (system_small_instance_type and
+# system_small_ami_type).
+################################################################################
+
+resource "aws_launch_template" "system_small" {
+  count = var.bootstrap_cluster && var.enable_system_small_node_group ? 1 : 0
+
+  name_prefix = "${var.cluster_name}-system-small-"
+
+  block_device_mappings {
+    device_name = "/dev/xvda"
+
+    ebs {
+      delete_on_termination = true
+      encrypted             = true
+      iops                  = 3000
+      throughput            = 125
+      volume_size           = var.system_small_root_volume_size
+      volume_type           = "gp3"
+    }
+  }
+
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 2
+  }
+
+  tag_specifications {
+    resource_type = "instance"
+    tags = {
+      Name    = "${var.cluster_name}-system-small-node"
+      Project = "hevlayer"
+    }
+  }
+
+  tag_specifications {
+    resource_type = "volume"
+    tags = {
+      Project = "hevlayer"
+    }
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_eks_node_group" "system_small" {
+  count = var.bootstrap_cluster && var.enable_system_small_node_group ? 1 : 0
+
+  cluster_name           = aws_eks_cluster.main[0].name
+  node_group_name_prefix = "system-small-"
+  node_role_arn          = aws_iam_role.eks_nodes[0].arn
+  subnet_ids             = local.worker_subnet_ids
+  instance_types         = [var.system_small_instance_type]
+  ami_type               = var.system_small_ami_type
+  capacity_type          = var.system_small_capacity_type
+
+  scaling_config {
+    desired_size = var.system_small_desired_size
+    min_size     = var.system_small_min_size
+    max_size     = var.system_small_max_size
+  }
+
+  update_config {
+    max_unavailable = 1
+  }
+
+  launch_template {
+    id      = aws_launch_template.system_small[0].id
+    version = aws_launch_template.system_small[0].latest_version
+  }
+
+  labels = {
+    "layer.hev.dev/node-role" = var.system_small_node_role
+  }
+
+  taint {
+    key    = "layer.hev.dev/node-role"
+    value  = var.system_small_node_role
+    effect = "NO_SCHEDULE"
+  }
+
+  depends_on = [
+    aws_iam_role_policy_attachment.eks_worker_node,
+    aws_iam_role_policy_attachment.eks_cni,
+    aws_iam_role_policy_attachment.ecr_read,
+  ]
+
+  tags = {
+    Name    = "${var.cluster_name}-system-small"
+    Project = "hevlayer"
+  }
+
+  lifecycle {
+    create_before_destroy = true
+    ignore_changes        = [scaling_config[0].desired_size]
+  }
+}

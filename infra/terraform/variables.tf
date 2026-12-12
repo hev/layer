@@ -182,3 +182,76 @@ variable "efs_csi_addon_version" {
   type        = string
   default     = "v3.1.0-eksbuild.1"
 }
+
+# The small always-on `system` pool (retopology Stage 1, board memo #12): cluster
+# add-ons (CoreDNS, Karpenter, ALB controller, EBS/EFS CSI controllers) move off
+# the NVMe node onto it. Off by default so fresh installs and `layer install`
+# keep the single system node group.
+variable "enable_system_small_node_group" {
+  description = "Provision the small on-demand managed node group labelled and tainted layer.hev.dev/node-role=<system_small_node_role> for cluster add-ons."
+  type        = bool
+  default     = false
+}
+
+variable "system_small_instance_type" {
+  description = "EC2 instance type for the small system node group. Must match system_small_ami_type's architecture (t3a.medium with AL2023_x86_64_STANDARD; t4g.medium with AL2023_ARM_64_STANDARD)."
+  type        = string
+  default     = "t3a.medium"
+}
+
+variable "system_small_ami_type" {
+  description = "EKS AMI type for the small system node group. Switching to Graviton is a values change: set this to AL2023_ARM_64_STANDARD together with an arm64 instance type."
+  type        = string
+  default     = "AL2023_x86_64_STANDARD"
+
+  validation {
+    condition     = contains(["AL2023_x86_64_STANDARD", "AL2023_ARM_64_STANDARD", "BOTTLEROCKET_x86_64", "BOTTLEROCKET_ARM_64"], var.system_small_ami_type)
+    error_message = "system_small_ami_type must be one of AL2023_x86_64_STANDARD, AL2023_ARM_64_STANDARD, BOTTLEROCKET_x86_64, BOTTLEROCKET_ARM_64."
+  }
+}
+
+variable "system_small_capacity_type" {
+  description = "Capacity type for the small system node group. Cluster add-ons stay on-demand."
+  type        = string
+  default     = "ON_DEMAND"
+
+  validation {
+    condition     = contains(["ON_DEMAND", "SPOT"], var.system_small_capacity_type)
+    error_message = "system_small_capacity_type must be ON_DEMAND or SPOT."
+  }
+}
+
+variable "system_small_node_role" {
+  description = "layer.hev.dev/node-role label and NoSchedule taint value on the small system node group."
+  type        = string
+  default     = "system"
+}
+
+variable "system_small_min_size" {
+  description = "Minimum node count of the small system node group."
+  type        = number
+  default     = 1
+}
+
+variable "system_small_desired_size" {
+  description = "Desired node count of the small system node group at creation. Later changes are ignored so the cluster autoscaler or an operator can move it."
+  type        = number
+  default     = 1
+}
+
+variable "system_small_max_size" {
+  description = "Maximum node count of the small system node group."
+  type        = number
+  default     = 2
+
+  validation {
+    condition     = var.system_small_max_size >= 1
+    error_message = "system_small_max_size must be at least 1."
+  }
+}
+
+variable "system_small_root_volume_size" {
+  description = "Size in GiB of the small system node's encrypted gp3 root volume."
+  type        = number
+  default     = 30
+}
