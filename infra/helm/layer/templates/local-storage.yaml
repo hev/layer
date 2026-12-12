@@ -106,10 +106,12 @@ data:
     spec:
       priorityClassName: system-node-critical
       tolerations:
+        {{- range .Values.localStorage.nodeRoles }}
         - key: layer.hev.dev/node-role
           operator: Equal
-          value: system
+          value: {{ . }}
           effect: NoSchedule
+        {{- end }}
       containers:
         - name: helper-pod
           image: busybox:1.37.0
@@ -187,5 +189,5 @@ allowVolumeExpansion: false
 allowedTopologies:
   - matchLabelExpressions:
       - key: layer.hev.dev/node-role
-        values: [system]
+        values: [{{ join ", " .Values.localStorage.nodeRoles }}]
 {{- end }}

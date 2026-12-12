@@ -202,7 +202,7 @@ gateway:
     markerPath: /tmp/layer-gateway-draining
     preStopSleepSeconds: 20
     terminationGracePeriodSeconds: 75
-  nodeRole: infra
+  nodeRole: system
   workIdentity:
     # Enable once the work identity schema and the gateway Secret are ready.
     enabled: false
@@ -330,6 +330,7 @@ workerIdentity:
 # to the system node that physically owns their data. These volumes are erased
 # when that node is replaced; use them only for caches and rebuildable state.
 localStorage:
+  nodeRoles: [system]
   enabled: true
   storageClassName: local-path
   defaultClass: true
