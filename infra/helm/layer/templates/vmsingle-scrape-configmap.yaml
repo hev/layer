@@ -13,6 +13,9 @@ data:
       scrape_interval: {{ .Values.metrics.scrapeIntervalSeconds }}s
       scrape_timeout: 10s
     scrape_configs:
+      {{- if include "layer.vmBudgetEnabled" . }}
+      {{- include "layer.vmBudgetScrapeJob" . | nindent 6 }}
+      {{- end }}
       # Pin the gateway's /metrics endpoint directly. Static-config beats
       # discovery here because the gateway service is fixed and we want
       # the panel to keep working even if the customer hasn't installed
@@ -108,4 +111,25 @@ data:
             target_label: node
           - source_labels: [__meta_kubernetes_namespace]
             target_label: namespace
+      {{- if .Values.metrics.nodeDisk.enabled }}
+
+{{ include "layer.vmNodeDiskScrapeJob" . | indent 6 }}
+      {{- end }}
+  {{- if include "layer.vmBudgetEnabled" . }}
+  # metrics.storage.budget: what vmsingle scrapes while it is over its byte
+  # budget, and the gate that swaps the two. Gated keeps its own size (to
+  # resume) and, with metrics.nodeDisk, the node-disk series that
+  # LayerNodeDiskUsageHigh reads, so that alert keeps working while gated.
+  scrape-gated.yaml: |
+    global:
+      scrape_interval: {{ .Values.metrics.scrapeIntervalSeconds }}s
+      scrape_timeout: 10s
+    scrape_configs:
+      {{- include "layer.vmBudgetScrapeJob" . | nindent 6 }}
+      {{- if .Values.metrics.nodeDisk.enabled }}
+      {{- include "layer.vmNodeDiskScrapeJob" . | nindent 6 }}
+      {{- end }}
+  vmsingle-budget-gate.sh: |
+    {{- .Files.Get "files/vmsingle-budget-gate.sh" | trimSuffix "\n" | nindent 4 }}
+  {{- end }}
 {{- end }}

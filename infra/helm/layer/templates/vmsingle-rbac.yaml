@@ -13,6 +13,15 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "endpoints", "services"]
     verbs: ["get", "list", "watch"]
+  {{- if .Values.metrics.nodeDisk.enabled }}
+  # kubelet-cadvisor job: node discovery and the kubelet metrics endpoint.
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes/metrics"]
+    verbs: ["get"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

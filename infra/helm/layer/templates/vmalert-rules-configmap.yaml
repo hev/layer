@@ -1,0 +1,52 @@
+{{- if and .Values.metrics.enabled (not .Values.metrics.externalEndpoint) .Values.metrics.alerts.enabled }}
+{{- if not .Values.metrics.nodeDisk.enabled }}
+{{- fail "metrics.alerts.enabled needs metrics.nodeDisk.enabled: the node-disk rule reads the kubelet cAdvisor series it scrapes" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "layer.fullname" . }}-vmalert-rules
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "layer.labels" . | nindent 4 }}
+    app.kubernetes.io/component: vmalert
+data:
+  node-disk.yaml: |
+    groups:
+      - name: layer-node-disk
+        rules:
+          # Disks run at about 50% so compaction and image churn have room.
+          # Past the ratio, size the node up (or trim retention) before the
+          # kubelet starts evicting on DiskPressure.
+          - alert: LayerNodeDiskUsageHigh
+            expr: |
+              max by (node, node_role, device) (
+                container_fs_usage_bytes{job="kubelet-cadvisor", id="/", device=~"/dev/(md|nvme|xvd|sd).+"}
+                /
+                container_fs_limit_bytes{job="kubelet-cadvisor", id="/", device=~"/dev/(md|nvme|xvd|sd).+"}
+              ) > {{ .Values.metrics.alerts.nodeDiskUsedRatio }}
+            for: {{ .Values.metrics.alerts.nodeDiskFor }}
+            labels:
+              severity: warning
+            annotations:
+              summary: "Node {{ "{{" }} $labels.node {{ "}}" }} ({{ "{{" }} $labels.node_role {{ "}}" }}) disk {{ "{{" }} $labels.device {{ "}}" }} is {{ "{{" }} $value | humanizePercentage {{ "}}" }} full"
+              description: "Above the {{ .Values.metrics.alerts.nodeDiskUsedRatio }} disk budget for {{ .Values.metrics.alerts.nodeDiskFor }}. Size the node up or lower a disk consumer's cap (vmsingle retention, vector store data, document cache)."
+  {{- if include "layer.vmBudgetEnabled" . }}
+  vmsingle-budget.yaml: |
+    groups:
+      - name: layer-vmsingle-budget
+        rules:
+          # metrics.storage.budget: at the budget the gate stops scraping
+          # everything but this size series until retention brings vmsingle
+          # under the resume mark. Dashboards go stale meanwhile.
+          - alert: LayerMetricsBudgetReached
+            expr: |
+              sum(vm_data_size_bytes{job="vmsingle-budget"}) >= {{ include "layer.vmBudgetMaxBytes" . }}
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "vmsingle holds {{ "{{" }} $value | humanize1024 {{ "}}" }}B, at its {{ include "layer.vmBudgetMaxBytes" . }} byte budget; scraping is paused"
+              description: "Raise metrics.storage.budget.maxBytes (and the disk under it) or shorten metrics.retentionPeriod."
+  {{- end }}
+{{- end }}

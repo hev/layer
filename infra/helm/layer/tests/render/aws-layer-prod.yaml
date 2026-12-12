@@ -42,5 +42,14 @@ keys:
   pepper: placeholder-pepper
 metrics:
   nodeRole: nvme
+  storage:
+    minFreeDiskSpaceBytes: 234GB
+    budget:
+      enabled: true
+      maxBytes: 50000000000
+  nodeDisk:
+    enabled: true
+  alerts:
+    enabled: true
 localStorage:
   nodeRoles: [system, nvme]

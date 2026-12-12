@@ -76,8 +76,12 @@ spec:
         {{- include "layer.nodeSelector" (dict "root" $ "role" (include "layer.nodeRole" $.Values.gateway.nodeRole)) | nindent 8 }}
       tolerations:
         {{- include "layer.roleToleration" (dict "role" (include "layer.nodeRole" $.Values.gateway.nodeRole)) | nindent 8 }}
-      {{- if or .Values.gateway.lattice.enabled .Values.gateway.localClip.enabled .Values.gateway.localModels.enabled }}
+      {{- $vmBudget := and $metricsEmbedded (include "layer.vmBudgetEnabled" .) }}
+      {{- if or .Values.gateway.lattice.enabled .Values.gateway.localClip.enabled .Values.gateway.localModels.enabled $vmBudget }}
       initContainers:
+        {{- if $vmBudget }}
+        {{- include "layer.vmBudgetInitContainer" . | nindent 8 }}
+        {{- end }}
         {{- if .Values.gateway.lattice.enabled }}
         - name: lattice-model
           {{- if $azure }}
@@ -297,6 +301,9 @@ spec:
             - "-httpListenAddr=127.0.0.1:8429"
             - "-promscrape.config=/etc/vmsingle/scrape.yaml"
             - "-promscrape.configCheckInterval=30s"
+            {{- with .Values.metrics.storage.minFreeDiskSpaceBytes }}
+            - "-storage.minFreeDiskSpaceBytes={{ include "layer.byteSize" . }}"
+            {{- end }}
           env:
             - name: POD_NAME
               valueFrom:
@@ -306,8 +313,13 @@ spec:
             - name: vm-data
               mountPath: /vm-data
               subPathExpr: $(POD_NAME)
-            - name: scrape-config
-              mountPath: /etc/vmsingle
+            {{- include "layer.vmScrapeMount" . | nindent 12 }}
+        {{- if $vmBudget }}
+        {{- include "layer.vmBudgetContainer" . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.metrics.alerts.enabled }}
+        {{- include "layer.vmalertContainer" . | nindent 8 }}
+        {{- end }}
         {{- end }}
         - name: gateway
           image: {{ .Values.gateway.image }}
@@ -571,6 +583,14 @@ spec:
         - name: scrape-config
           configMap:
             name: {{ include "layer.fullname" . }}-vmsingle-scrape
+        {{- if $vmBudget }}
+        {{- include "layer.vmBudgetVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.metrics.alerts.enabled }}
+        - name: vmalert-rules
+          configMap:
+            name: {{ include "layer.fullname" . }}-vmalert-rules
+        {{- end }}
         {{- end }}
   {{- $pgPvc := and .Values.gateway.queue.embedded (eq .Values.gateway.queue.persistence.type "pvc") }}
   {{- $vmPvc := and $metricsEmbedded (eq (default "hostPath" .Values.metrics.storage.type) "pvc") }}

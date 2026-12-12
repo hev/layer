@@ -688,6 +688,30 @@ metrics:
     storageClassName: "local-path"
     size: "10Gi"
     hostPath: /mnt/nvme/layer-gateway-vm
+    # -storage.minFreeDiskSpaceBytes: vmsingle stops accepting new samples
+    # when the filesystem under its data path has less free space than this
+    # (a size such as 280GB or a byte count). On a hostPath on the shared
+    # NVMe that filesystem is the whole node disk, so this keeps metrics from
+    # pushing the node past the disk budget. Blank keeps the VictoriaMetrics
+    # default (10MB). This guards the node; budget below caps vmsingle alone.
+    minFreeDiskSpaceBytes: ""
+    # A byte budget for vmsingle alone (VictoriaMetrics has no total-size
+    # flag). A sidecar reads vmsingle's own vm_data_size_bytes every
+    # checkIntervalSeconds; at maxBytes it swaps the live scrape config for
+    # one that scrapes only that size series (plus the kubelet-cadvisor
+    # node-disk pair when nodeDisk.enabled, so LayerNodeDiskUsageHigh keeps
+    # evaluating), so the rest of ingest stops. It restores
+    # the full config once retention brings the size under
+    # resumeRatio * maxBytes. Nothing stored is deleted, and the pause shows
+    # as stale dashboards plus LayerMetricsBudgetReached when alerts are on.
+    # maxBytes is a byte count, not a size string. Size it at about half of
+    # vmsingle's share of the disk, leaving room for merges.
+    budget:
+      enabled: false
+      maxBytes: ""
+      resumeRatio: 0.9
+      checkIntervalSeconds: 60
+      image: busybox:1.37.0
   backup:
     enabled: true
     # vmbackup writes latest to s3://<s3.bucket>/<prefix>/latest; bucket is the
@@ -696,6 +720,26 @@ metrics:
     # <prefix>/latest with the gateway's Workload Identity.
     s3Prefix: "vm-backups"
     intervalHours: 1
+  # Node root-filesystem usage per node, from each kubelet's cAdvisor
+  # endpoint (container_fs_{usage,limit}_bytes for the root cgroup only).
+  # Adds nodes list/watch and nodes/metrics get to the vmsingle ClusterRole.
+  nodeDisk:
+    enabled: false
+  # vmalert beside vmsingle (same pod, over loopback), evaluating the
+  # chart's rules. Alert state is written back to vmsingle as ALERTS series.
+  # Requires nodeDisk.enabled for the node-disk rule.
+  alerts:
+    enabled: false
+    image: victoriametrics/vmalert:v1.106.1
+    evaluationInterval: 1m
+    # Alertmanager-compatible URL. Blank runs -notifier.blackhole: alerts are
+    # only recorded (ALERTS{alertname="LayerNodeDiskUsageHigh"}) for the
+    # dashboard or a PromQL query to read.
+    notifierUrl: ""
+    # Fire LayerNodeDiskUsageHigh when a node's root filesystem is fuller
+    # than this ratio for nodeDiskFor. Disks run at ~50%; 70% means size up.
+    nodeDiskUsedRatio: 0.7
+    nodeDiskFor: 15m
   # When set, the chart does NOT install vmsingle; dashboard points here.
   # Example: "http://prometheus.monitoring.svc.cluster.local:9090"
   externalEndpoint: ""

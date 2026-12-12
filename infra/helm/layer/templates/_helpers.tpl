@@ -289,3 +289,191 @@ Renders "true" or nothing.
 {{- if and (include "layer.azure" .) .Values.operator.enabled .Values.workerIdentity.clientId -}}true{{- end -}}
 {{- end }}
 
+
+{{/*
+A byte-size value for a VictoriaMetrics flag. YAML reads a bare large number
+as a float (2.8e+11); print it as an integer. Strings such as "280GB" pass
+through.
+*/}}
+{{- define "layer.byteSize" -}}
+{{- if or (kindIs "float64" .) (kindIs "int64" .) (kindIs "int" .) -}}
+{{- int64 . -}}
+{{- else -}}
+{{- . -}}
+{{- end -}}
+{{- end }}
+
+{{/*
+vmalert, run beside vmsingle in the same pod (the gateway pod when
+metrics.embedded, else the vmsingle StatefulSet). It reads and writes
+vmsingle over loopback, so it needs no Service or credentials.
+*/}}
+{{- define "layer.vmalertContainer" -}}
+{{- $alerts := .Values.metrics.alerts -}}
+- name: vmalert
+  image: {{ $alerts.image | quote }}
+  args:
+    - "-datasource.url=http://127.0.0.1:8429"
+    - "-remoteWrite.url=http://127.0.0.1:8429"
+    - "-remoteRead.url=http://127.0.0.1:8429"
+    - "-rule=/etc/vmalert/*.yaml"
+    - "-evaluationInterval={{ $alerts.evaluationInterval }}"
+    - "-httpListenAddr=127.0.0.1:8880"
+    {{- if $alerts.notifierUrl }}
+    - "-notifier.url={{ $alerts.notifierUrl }}"
+    {{- else }}
+    - "-notifier.blackhole"
+    {{- end }}
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  volumeMounts:
+    - name: vmalert-rules
+      mountPath: /etc/vmalert
+{{- end }}
+
+{{/*
+vmsingle byte budget (metrics.storage.budget). True when vmsingle runs in
+this release and the budget is on. The gate script, its contract and why it
+exists are in files/vmsingle-budget-gate.sh.
+*/}}
+{{- define "layer.vmBudgetEnabled" -}}
+{{- if and .Values.metrics.enabled (not .Values.metrics.externalEndpoint) .Values.metrics.storage.budget.enabled -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/*
+The budget in bytes as an integer. A size string ("50GB") cannot be compared
+by the gate, so it fails the render.
+*/}}
+{{- define "layer.vmBudgetMaxBytes" -}}
+{{- $max := .Values.metrics.storage.budget.maxBytes -}}
+{{- if not (or (kindIs "float64" $max) (kindIs "int64" $max) (kindIs "int" $max)) -}}
+{{- fail "metrics.storage.budget.maxBytes must be a byte count (for example 50000000000) when metrics.storage.budget.enabled" -}}
+{{- end -}}
+{{- if le (float64 $max) 0.0 -}}
+{{- fail "metrics.storage.budget.maxBytes must be positive" -}}
+{{- end -}}
+{{- int64 $max -}}
+{{- end }}
+
+{{- define "layer.vmBudgetEnv" -}}
+{{- $b := .Values.metrics.storage.budget -}}
+{{- $max := include "layer.vmBudgetMaxBytes" . -}}
+- name: MAX_BYTES
+  value: {{ $max | quote }}
+- name: RESUME_BYTES
+  value: {{ int64 (mulf (float64 $max) (float64 $b.resumeRatio)) | quote }}
+- name: CHECK_INTERVAL_SECONDS
+  value: {{ $b.checkIntervalSeconds | quote }}
+{{- end }}
+
+{{/* Init container: put the full scrape config in place before vmsingle starts. */}}
+{{- define "layer.vmBudgetInitContainer" -}}
+- name: vmsingle-budget-init
+  image: {{ .Values.metrics.storage.budget.image | quote }}
+  command: ["/bin/sh", "/etc/vmsingle-src/vmsingle-budget-gate.sh", "init"]
+  env:
+    {{- include "layer.vmBudgetEnv" . | nindent 4 }}
+  resources:
+    requests:
+      cpu: 5m
+      memory: 8Mi
+    limits:
+      memory: 32Mi
+  volumeMounts:
+    - name: scrape-config
+      mountPath: /etc/vmsingle-src
+    - name: scrape-live
+      mountPath: /etc/vmsingle
+{{- end }}
+
+{{/* Sidecar: swap the live scrape config when vmsingle crosses its budget. */}}
+{{- define "layer.vmBudgetContainer" -}}
+- name: vmsingle-budget
+  image: {{ .Values.metrics.storage.budget.image | quote }}
+  command: ["/bin/sh", "/etc/vmsingle-src/vmsingle-budget-gate.sh", "run"]
+  env:
+    {{- include "layer.vmBudgetEnv" . | nindent 4 }}
+  resources:
+    requests:
+      cpu: 5m
+      memory: 8Mi
+    limits:
+      memory: 32Mi
+  volumeMounts:
+    - name: scrape-config
+      mountPath: /etc/vmsingle-src
+    - name: scrape-live
+      mountPath: /etc/vmsingle
+{{- end }}
+
+{{/* vmsingle's scrape-config mount: the gate's live copy when budgeted. */}}
+{{- define "layer.vmScrapeMount" -}}
+{{- if include "layer.vmBudgetEnabled" . -}}
+- name: scrape-live
+  mountPath: /etc/vmsingle
+{{- else -}}
+- name: scrape-config
+  mountPath: /etc/vmsingle
+{{- end -}}
+{{- end }}
+
+{{- define "layer.vmBudgetVolume" -}}
+{{- if include "layer.vmBudgetEnabled" . -}}
+- name: scrape-live
+  emptyDir:
+    sizeLimit: 1Mi
+{{- end -}}
+{{- end }}
+
+{{/*
+vmsingle's own size, for the budget alert and so the gated config still
+reports it. vmsingle listens on loopback in both the embedded and standalone
+pods.
+*/}}
+{{- define "layer.vmBudgetScrapeJob" -}}
+- job_name: vmsingle-budget
+  static_configs:
+    - targets: ["127.0.0.1:8429"]
+  metric_relabel_configs:
+    - source_labels: [__name__]
+      regex: vm_data_size_bytes
+      action: keep
+{{- end }}
+
+{{/*
+The kubelet cAdvisor scrape for metrics.nodeDisk. Shared by scrape.yaml and,
+when the byte budget gates ingest, scrape-gated.yaml.
+*/}}
+{{- define "layer.vmNodeDiskScrapeJob" -}}
+# Node root-filesystem usage from each kubelet's cAdvisor endpoint, for
+# the LayerNodeDiskUsageHigh rule. Only the root cgroup's filesystem
+# series are kept: one pair per node and block device.
+- job_name: kubelet-cadvisor
+  scheme: https
+  metrics_path: /metrics/cadvisor
+  bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+  tls_config:
+    ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    insecure_skip_verify: true
+  kubernetes_sd_configs:
+    - role: node
+  relabel_configs:
+    - source_labels: [__meta_kubernetes_node_address_InternalIP]
+      regex: (.+)
+      replacement: $1:10250
+      target_label: __address__
+    - source_labels: [__meta_kubernetes_node_name]
+      target_label: node
+    - source_labels: [__meta_kubernetes_node_label_layer_hev_dev_node_role]
+      target_label: node_role
+  metric_relabel_configs:
+    - source_labels: [__name__, id]
+      regex: "container_fs_(usage|limit)_bytes;/"
+      action: keep
+{{- end }}
