@@ -300,6 +300,8 @@ pub(crate) struct SearchSchema {
     /// `_hevlayer_*` attributes are never listed, so they are never a text
     /// leg.
     pub full_text_attributes: Vec<String>,
+    /// Attributes with `fuzzy: true` (or `fuzzy: {…}`), in schema order.
+    pub fuzzy_attributes: Vec<String>,
     /// Every non-vector, non-reserved attribute the schema lists. When
     /// known, "all attributes" is asked of the store as this explicit list,
     /// so a leg never hauls vector columns back. Empty when the store does
@@ -330,6 +332,12 @@ pub(crate) fn schema_from_metadata(metadata: &Value, search_store: bool) -> Sear
                     .is_some_and(|value| !value.is_null() && *value != Value::Bool(false));
                 if full_text {
                     schema.full_text_attributes.push(name.clone());
+                }
+                let fuzzy = declaration
+                    .get("fuzzy")
+                    .is_some_and(|value| value == true || value.is_object());
+                if fuzzy {
+                    schema.fuzzy_attributes.push(name.clone());
                 }
                 if declaration
                     .get("embed")
@@ -1311,9 +1319,13 @@ async fn run_search(
     for attribute in &schema.full_text_attributes {
         builder.add_bm25(attribute, &request.query, filter);
     }
+    let store_supports_fuzzy = capabilities
+        .get(vectorstore_core::capabilities::WireFeature::Fuzzy)
+        .support
+        != vectorstore_core::capabilities::Support::Unsupported;
     for attribute in &schema.full_text_attributes {
-        if native_wire {
-            // The phase-one SQL bundle serves BM25 and dense legs only.
+        let attr_has_fuzzy = schema.fuzzy_attributes.contains(attribute);
+        if native_wire && (!store_supports_fuzzy || !attr_has_fuzzy) {
             builder.add_unsupported(policy.tokens.len());
         } else if search_store {
             // hev search matches fuzzily on the whole query, not per token:
@@ -1928,6 +1940,37 @@ mod tests {
         assert!(schema_from_metadata(&listed, false)
             .full_text_attributes
             .is_empty());
+    }
+
+    #[test]
+    fn fuzzy_attributes_extraction() {
+        let schema = schema_from_metadata(
+            &json!({"schema": {
+                "title": {"type": "string", "full_text_search": true, "fuzzy": true},
+                "body": {"type": "string", "full_text_search": true},
+                "tags": {"type": "string", "fuzzy": {"max_typos": 1}},
+                "year": {"type": "uint"}
+            }}),
+            false,
+        );
+        assert_eq!(schema.fuzzy_attributes, vec!["tags", "title"]);
+        assert_eq!(schema.full_text_attributes, vec!["body", "title"]);
+
+        let no_fuzzy = schema_from_metadata(
+            &json!({"schema": {
+                "text": {"type": "string", "full_text_search": true}
+            }}),
+            false,
+        );
+        assert!(no_fuzzy.fuzzy_attributes.is_empty());
+
+        let false_fuzzy = schema_from_metadata(
+            &json!({"schema": {
+                "name": {"type": "string", "full_text_search": true, "fuzzy": false}
+            }}),
+            false,
+        );
+        assert!(false_fuzzy.fuzzy_attributes.is_empty());
     }
 
     fn run(label: &str, ids: &[&str]) -> LegRun {

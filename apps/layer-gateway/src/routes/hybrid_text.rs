@@ -1364,20 +1364,17 @@ pub(crate) async fn run_hybrid_text(
     request: &HybridRequest,
     extra_leg: Option<LegSpec>,
 ) -> Result<HybridOutcome, AppError> {
-    // RFC 0114's phase-one bundle serves BM25 and dense legs only. An
-    // explicit exact-only request uses the BM25 anchor (plus Auto's ANN leg);
-    // it does not manufacture support for the vendor Fuzzy filter.
     let phase_one = state.turbopuffer().requires_native_wire(namespace);
-    let store = state
-        .turbopuffer()
-        .capabilities_for_namespace(namespace)
-        .kind;
-    if phase_one && expr.fuzziness != Fuzziness::Fixed(0) {
+    let capabilities = state.turbopuffer().capabilities_for_namespace(namespace);
+    let store = capabilities.kind;
+    let store_supports_fuzzy = capabilities.get(WireFeature::Fuzzy).support
+        != vectorstore_core::capabilities::Support::Unsupported;
+    if !store_supports_fuzzy && expr.fuzziness != Fuzziness::Fixed(0) {
         return Err(AppError::unsupported_feature(
             store,
             Some("queryNamespace".to_string()),
             WireFeature::Fuzzy.id(),
-            "phase-one hybrid requires fuzziness: 0",
+            "store does not support fuzzy text filters; HybridText requires fuzziness: 0",
         ));
     }
     if phase_one && request.cursor.is_some() {
@@ -1446,7 +1443,7 @@ pub(crate) async fn run_hybrid_text(
         .unwrap_or_else(|| default_per_leg_limit(fetch_depth));
 
     let had_extra_leg = extra_leg.is_some();
-    let mut specs = if phase_one || bm25_only {
+    let mut specs = if (!store_supports_fuzzy && phase_one) || bm25_only {
         vec![LegSpec {
             label: "bm25".to_string(),
             rank_by: json!([expr.field, "BM25", expr.input]),
@@ -1503,7 +1500,7 @@ pub(crate) async fn run_hybrid_text(
     // empty lexical result instead of turning it into an unsupported query.
     let search_exact_only =
         state.namespace_uses_search_store(namespace) && expr.fuzziness == Fuzziness::Fixed(0);
-    let surfaced = !phase_one
+    let surfaced = (!phase_one || store_supports_fuzzy)
         && !bm25_only
         && !search_exact_only
         && rows.is_empty()
