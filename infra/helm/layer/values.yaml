@@ -202,6 +202,8 @@ gateway:
     markerPath: /tmp/layer-gateway-draining
     preStopSleepSeconds: 20
     terminationGracePeriodSeconds: 75
+  # layer.hev.dev/node-role pool the gateway pod runs on (nodeSelector and
+  # toleration). Its hostPath queue and vmsingle sidecar live on that node.
   nodeRole: system
   workIdentity:
     # Enable once the work identity schema and the gateway Secret are ready.
@@ -233,6 +235,8 @@ gateway:
         dataSubPath: layer-gateway-0
         # kubernetes.io/hostname of the node whose hostPath holds the data.
         nodeHostname: ""
+        # Node role for the standalone queue. Blank follows gateway.nodeRole.
+        nodeRole: ""
     persistence:
       type: hostPath # hostPath or pvc
       hostPath: /mnt/nvme/layer-gateway-pg
@@ -289,6 +293,9 @@ gateway:
 
 operator:
   enabled: false
+  # layer.hev.dev/node-role pool for the operator (and its InfraRules
+  # migration Job).
+  nodeRole: system
   image: ""  # required when enabled — customer pull path: hevlayer/layer-operator:<version>
   imagePullPolicy: Always
   replicas: 1
@@ -335,6 +342,12 @@ localStorage:
   storageClassName: local-path
   defaultClass: true
   provisionerImage: rancher/local-path-provisioner:v0.0.36
+  # Node role the provisioner Deployment runs on.
+  provisionerNodeRole: system
+  # Node roles the StorageClass may bind volumes on (allowedTopologies).
+  # During a relabel, list both the old and new role, e.g. [system, nvme].
+  nodeRoles:
+    - system
   rootPath: /mnt/k8s-disks/0/local-path-provisioner
 
 documentCache:
@@ -608,6 +621,7 @@ ingress:
 
 dashboard:
   enabled: true
+  nodeRole: system
   image: ""  # required when enabled — customer pull path: hevlayer/layer-dashboard:<version>
   port: 8081
   replicas: 1
@@ -663,6 +677,9 @@ metrics:
   # backup lifecycle/garbage collection is intentionally deferred.
   retentionPeriod: "7d"
   scrapeIntervalSeconds: 30
+  # Node role for the standalone vmsingle StatefulSet and its backup CronJob
+  # (embedded: false). The embedded sidecar follows gateway.nodeRole.
+  nodeRole: system
   storage:
     # hostPath (default): the embedded vmsingle writes hostPath below on the
     # system node. pvc: a gateway volumeClaimTemplate of size on

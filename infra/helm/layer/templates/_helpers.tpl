@@ -96,6 +96,17 @@ layer.hev.dev/node-role: {{ .role | quote }}
 {{- end }}
 
 {{/*
+The layer.hev.dev/node-role a component runs on: its <component>.nodeRole
+value, or "system" when unset. Call with the value, e.g.
+(include "layer.nodeRole" $.Values.gateway.nodeRole). Every platform
+component defaults to "system", so moving one to another pool ("nvme",
+"gateway") is a values change.
+*/}}
+{{- define "layer.nodeRole" -}}
+{{- default "system" . -}}
+{{- end }}
+
+{{/*
 Toleration matching the NoSchedule taint Terraform puts on each
 layer.hev.dev/node-role pool.
 */}}

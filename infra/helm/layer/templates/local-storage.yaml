@@ -140,9 +140,9 @@ spec:
       serviceAccountName: {{ include "layer.fullname" . }}-local-path-provisioner
       priorityClassName: system-node-critical
       nodeSelector:
-        {{- include "layer.nodeSelector" (dict "root" $ "role" "system") | nindent 8 }}
+        {{- include "layer.nodeSelector" (dict "root" $ "role" (include "layer.nodeRole" $.Values.localStorage.provisionerNodeRole)) | nindent 8 }}
       tolerations:
-        {{- include "layer.roleToleration" (dict "role" "system") | nindent 8 }}
+        {{- include "layer.roleToleration" (dict "role" (include "layer.nodeRole" $.Values.localStorage.provisionerNodeRole)) | nindent 8 }}
       containers:
         - name: local-path-provisioner
           image: {{ .Values.localStorage.provisionerImage | quote }}
@@ -189,5 +189,5 @@ allowVolumeExpansion: false
 allowedTopologies:
   - matchLabelExpressions:
       - key: layer.hev.dev/node-role
-        values: [{{ join ", " .Values.localStorage.nodeRoles }}]
+        values: [{{ join ", " (default (list "system") .Values.localStorage.nodeRoles) }}]
 {{- end }}

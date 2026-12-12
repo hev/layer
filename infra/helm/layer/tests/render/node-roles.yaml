@@ -1,0 +1,28 @@
+# Layered on aws-all-features.yaml by scripts/helm-node-roles-test.sh: every
+# per-component node role moved off "system", so a template that still
+# hard-codes "system" shows up in the render.
+gateway:
+  nodeRole: gw-role
+  queue:
+    persistence:
+      type: hostPath
+    embedded: false
+    external:
+      databaseUrlSecret:
+        name: queue-pg
+      standalone:
+        enabled: true
+        passwordSecretName: queue-pg-password
+        nodeHostname: node-a
+        nodeRole: queue-role
+operator:
+  nodeRole: operator-role
+documentCache:
+  nodeRole: cache-role
+dashboard:
+  nodeRole: dashboard-role
+metrics:
+  nodeRole: metrics-role
+localStorage:
+  provisionerNodeRole: provisioner-role
+  nodeRoles: [system, nvme]

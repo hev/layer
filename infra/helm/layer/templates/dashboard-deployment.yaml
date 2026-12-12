@@ -27,9 +27,9 @@ spec:
       serviceAccountName: {{ include "layer.dashboardServiceAccountName" . }}
       {{- include "layer.priorityClassName" (dict "root" $ "tier" "platform") | nindent 6 }}
       nodeSelector:
-        {{- include "layer.nodeSelector" (dict "root" $ "role" "system") | nindent 8 }}
+        {{- include "layer.nodeSelector" (dict "root" $ "role" (include "layer.nodeRole" $.Values.dashboard.nodeRole)) | nindent 8 }}
       tolerations:
-        {{- include "layer.roleToleration" (dict "role" "system") | nindent 8 }}
+        {{- include "layer.roleToleration" (dict "role" (include "layer.nodeRole" $.Values.dashboard.nodeRole)) | nindent 8 }}
       containers:
         - name: dashboard
           image: {{ .Values.dashboard.image }}
