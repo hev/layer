@@ -12,7 +12,8 @@ func fakeInstallSource(t *testing.T) string {
 	root := t.TempDir()
 	for _, dir := range []string{
 		filepath.Join(root, "infra", "terraform"),
-		filepath.Join(root, "infra", "helm", "layer"),
+		filepath.Join(root, "infra", "terraform", "azure"),
+		filepath.Join(root, "infra", "helm", "layer", "crds"),
 		filepath.Join(root, "scripts"),
 	} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -20,11 +21,13 @@ func fakeInstallSource(t *testing.T) string {
 		}
 	}
 	for name, contents := range map[string]string{
-		"infra/helm/layer/Chart.yaml":           "apiVersion: v2\nname: layer\nversion: 0.1.0\n",
-		"infra/helm/layer/values-demo.yaml":     "documentCache:\n  storage:\n    pvc:\n      enabled: true\n",
-		"infra/helm/layer/values-indexing.yaml": "documentCache:\n  karpenter:\n    enabled: true\n",
-		"scripts/deploy-lb-controller.sh":       "#!/bin/sh\nexit 0\n",
-		"scripts/deploy-karpenter.sh":           "#!/bin/sh\nexit 0\n",
+		"infra/helm/layer/Chart.yaml":                  "apiVersion: v2\nname: layer\nversion: 0.1.0\n",
+		"infra/helm/layer/values-demo.yaml":            "documentCache:\n  storage:\n    pvc:\n      enabled: true\n",
+		"infra/helm/layer/values-indexing.yaml":         "documentCache:\n  karpenter:\n    enabled: true\n",
+		"infra/helm/layer/values-azure.yaml":            "cloud: azure\nobjectStore:\n  url: az://layer\n",
+		"infra/helm/layer/crds/hevlayer.com_crds.yaml": "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: vectorstores.hevlayer.com\n",
+		"scripts/deploy-lb-controller.sh":               "#!/bin/sh\nexit 0\n",
+		"scripts/deploy-karpenter.sh":                   "#!/bin/sh\nexit 0\n",
 	} {
 		mode := os.FileMode(0o644)
 		if strings.HasSuffix(name, ".sh") {
@@ -68,10 +71,24 @@ for argument in "$@"; do
       layer_dashboard_role_arn) echo dashboard-role ;;
       layer_dashboard_service_account_name) echo dashboard-sa ;;
       karpenter_node_instance_profile_name) echo node-profile ;;
+      resource_group_name) echo test-rg ;;
+      storage_account_name) echo teststorage ;;
+      object_store_url) echo "az://layer" ;;
+    esac
+  fi
+  if [ "$previous" = "-json" ]; then
+    case "$argument" in
+      workload_identity_client_ids) echo '{"gateway":"gw-client-id","dashboard":"db-client-id","operator":"op-client-id","worker":"wk-client-id"}' ;;
     esac
   fi
   previous="$argument"
 done
+`,
+		"az": `#!/bin/sh
+echo az "$@" >> "$INSTALL_TEST_LOG"
+case "$1" in
+  account) echo "fake-subscription-id" ;;
+esac
 `,
 	}
 	for name, script := range tools {
@@ -354,8 +371,11 @@ func TestInstallHelpSurfaces(t *testing.T) {
 		want string
 	}{
 		{[]string{"install", "--help"}, "--profile"},
+		{[]string{"install", "--help"}, "--cloud"},
 		{[]string{"install", "status", "--help"}, "workload health"},
+		{[]string{"install", "status", "--help"}, "--cloud"},
 		{[]string{"install", "uninstall", "--help"}, "--skip-terraform"},
+		{[]string{"install", "uninstall", "--help"}, "--cloud"},
 	}
 	for _, tc := range cases {
 		args := tc.args
@@ -366,5 +386,438 @@ func TestInstallHelpSurfaces(t *testing.T) {
 		if !strings.Contains(stdout, tc.want) {
 			t.Fatalf("args=%v help missing %q: %s", args, tc.want, stdout)
 		}
+	}
+}
+
+func TestInstallRejectsInvalidCloud(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
+	_, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "gcp", "--dry-run",
+	})
+	if code != ExitUsage || !strings.Contains(stderr, "must be aws or azure") {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+}
+
+func TestInstallAzureDryRunDemoProfile(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure", "--dry-run",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	for _, want := range []string{
+		"values-azure.yaml",
+		"nvme_pool_vm_size=Standard_L8as_v3",
+		"terraform -chdir=",
+		"infra/terraform/azure",
+		"az aks get-credentials",
+		"helm upgrade --install cert-manager",
+		"kubectl apply --server-side --field-manager=layer-crds",
+		"kubectl wait --for=condition=Established crd/vectorstores.hevlayer.com",
+		"helm upgrade --install layer",
+		"--reset-values --server-side=false",
+	} {
+		if !strings.Contains(stdout, want) && !strings.Contains(stderr, want) {
+			t.Fatalf("azure dry-run output missing %q\nstdout=%s\nstderr=%s", want, stdout, stderr)
+		}
+	}
+	if strings.Contains(stdout, "TURBOPUFFER_API_KEY") || strings.Contains(stderr, "TURBOPUFFER_API_KEY") {
+		t.Fatalf("azure install must not require TURBOPUFFER_API_KEY\nstdout=%s\nstderr=%s", stdout, stderr)
+	}
+}
+
+func TestInstallAzureDryRunIndexingProfile(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure", "--profile", "indexing", "--dry-run",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "nvme_pool_vm_size=Standard_L16as_v3") {
+		t.Fatalf("indexing profile must use Standard_L16as_v3\nstdout=%s", stdout)
+	}
+}
+
+func TestInstallAzureDryRunNodeTypeOverride(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure", "--node-type", "Standard_L32as_v3", "--dry-run",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "nvme_pool_vm_size=Standard_L32as_v3") {
+		t.Fatalf("--node-type override missing\nstdout=%s", stdout)
+	}
+}
+
+func TestInstallAzureDryRunSkipTerraform(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure", "--skip-terraform", "--dry-run",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	if strings.Contains(stdout, "terraform -chdir=") {
+		t.Fatalf("--skip-terraform dry-run should omit terraform commands\nstdout=%s", stdout)
+	}
+	if !strings.Contains(stdout, "helm upgrade --install layer") {
+		t.Fatalf("--skip-terraform dry-run should still show helm\nstdout=%s", stdout)
+	}
+}
+
+func TestInstallAzurePlanShowsDefaults(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
+	_, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure", "--dry-run",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	for _, want := range []string{
+		"Install plan (Azure)",
+		"Region            eastus2",
+		"Cluster           layer",
+		"Resource group    layer",
+		"NVMe pool VM      Standard_L8as_v3",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("plan missing %q\nstderr=%s", want, stderr)
+		}
+	}
+}
+
+func TestInstallAzureEnvDefaults(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{
+		Stdin: strings.NewReader(""),
+		Env: map[string]string{
+			"LAYER_CLOUD":             "azure",
+			"AZURE_SUBSCRIPTION_ID":   "sub-from-env",
+			"AZURE_RESOURCE_GROUP":    "rg-from-env",
+			"AZURE_LOCATION":          "westus3",
+			"CLUSTER_NAME":            "env-cluster",
+		},
+		HomeDir: t.TempDir(), Version: "test",
+	}
+	_, stderr, code := runCLIWithOptions(t, opts, []string{"install", "--source", source, "--dry-run"})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	for _, want := range []string{
+		"Region            westus3",
+		"Resource group    rg-from-env",
+		"Cluster           env-cluster",
+		"Subscription      sub-from-env",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Fatalf("plan missing %q\nstderr=%s", want, stderr)
+		}
+	}
+}
+
+func TestInstallAzureExecuteHappyPath(t *testing.T) {
+	source := fakeInstallSource(t)
+	path, logPath, valuesPath := fakeInstallTools(t)
+	t.Setenv("PATH", path)
+	opts := Options{
+		Stdin: strings.NewReader(""),
+		Env: map[string]string{
+			"PATH": path, "INSTALL_TEST_LOG": logPath, "INSTALL_TEST_VALUES": valuesPath,
+			"DASHBOARD_PASSWORD": "dashboard-secret", "LICENSE_TOKEN": "v4.public.test-license",
+		},
+		HomeDir: t.TempDir(), Version: "test",
+	}
+	_, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure", "--subscription", "test-sub-id",
+		"--resource-group", "test-rg", "--yes",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandText := string(commands)
+	for _, want := range []string{
+		"terraform -chdir=" + filepath.Join(source, "infra", "terraform", "azure") + " init",
+		"terraform -chdir=" + filepath.Join(source, "infra", "terraform", "azure") + " apply",
+		"resource_group_name=test-rg",
+		"nvme_pool_vm_size=Standard_L8as_v3",
+		"az aks get-credentials -g test-rg -n test-cluster --overwrite-existing",
+		"helm upgrade --install cert-manager",
+		"kubectl patch nginxingresscontroller",
+		"kubectl apply -f -",
+		"kubectl apply --server-side --field-manager=layer-crds --force-conflicts",
+		"kubectl wait --for=condition=Established crd/vectorstores.hevlayer.com",
+		"kubectl -n layer get secret layer-azure-gateway-auth",
+		"kubectl -n layer create secret generic layer-azure-gateway-auth",
+		"helm upgrade --install layer",
+		"values-azure.yaml",
+		"--reset-values --server-side=false",
+		"kubectl -n layer rollout status",
+	} {
+		if !strings.Contains(commandText, want) {
+			t.Fatalf("command log missing %q:\n%s", want, commandText)
+		}
+	}
+	values, err := os.ReadFile(valuesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	valuesText := string(values)
+	for _, want := range []string{
+		"clientId: gw-client-id",
+		"clientId: db-client-id",
+		"clientId: op-client-id",
+		"clientId: wk-client-id",
+		"storageAccountName: teststorage",
+		"url: az://layer",
+		"password: dashboard-secret",
+		"existingSecret: hevlayer-license",
+		"layer-gateway-luxir:",
+	} {
+		if !strings.Contains(valuesText, want) {
+			t.Fatalf("generated Azure values missing %q:\n%s", want, valuesText)
+		}
+	}
+	if strings.Contains(commandText, "dashboard-secret") {
+		t.Fatalf("dashboard password leaked to command log:\n%s", commandText)
+	}
+	if strings.Contains(commandText, "v4.public.test-license") {
+		t.Fatalf("license token leaked to command log:\n%s", commandText)
+	}
+}
+
+func TestInstallAzureExecuteSkipTerraform(t *testing.T) {
+	source := fakeInstallSource(t)
+	path, logPath, valuesPath := fakeInstallTools(t)
+	t.Setenv("PATH", path)
+	opts := Options{
+		Stdin: strings.NewReader(""),
+		Env: map[string]string{
+			"PATH": path, "INSTALL_TEST_LOG": logPath, "INSTALL_TEST_VALUES": valuesPath,
+			"DASHBOARD_PASSWORD": "pw",
+		},
+		HomeDir: t.TempDir(), Version: "test",
+	}
+	_, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure", "--skip-terraform",
+		"--subscription", "sub", "--resource-group", "rg", "--yes",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandText := string(commands)
+	if !strings.Contains(commandText, "terraform -chdir=") {
+		t.Log("terraform output reads are still expected even with --skip-terraform")
+	}
+	if strings.Contains(commandText, "terraform") && strings.Contains(commandText, "apply") {
+		if idx := strings.Index(commandText, "apply -auto-approve"); idx >= 0 {
+			t.Fatalf("--skip-terraform should skip terraform apply:\n%s", commandText)
+		}
+	}
+	if !strings.Contains(commandText, "helm upgrade --install layer") {
+		t.Fatalf("--skip-terraform should still run helm:\n%s", commandText)
+	}
+}
+
+func TestInstallAzureStatusReportsHealth(t *testing.T) {
+	path, logPath, valuesPath := fakeInstallTools(t)
+	t.Setenv("PATH", path)
+	opts := Options{
+		Stdin:   strings.NewReader(""),
+		Env:     map[string]string{"PATH": path, "INSTALL_TEST_LOG": logPath, "INSTALL_TEST_VALUES": valuesPath},
+		HomeDir: t.TempDir(), Version: "test",
+	}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "status", "--cloud", "azure", "--cluster-name", "az-cluster",
+		"--resource-group", "az-rg",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "Health: healthy") || !strings.Contains(stdout, "(azure)") {
+		t.Fatalf("azure status headings missing: %s", stdout)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"az aks get-credentials -g az-rg -n az-cluster --overwrite-existing",
+		"helm status layer",
+	} {
+		if !strings.Contains(string(commands), want) {
+			t.Fatalf("azure status command log missing %q: %s", want, commands)
+		}
+	}
+	if strings.Contains(string(commands), "aws ") {
+		t.Fatalf("azure status must not call aws: %s", commands)
+	}
+}
+
+func TestInstallAzureUninstallDryRun(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "uninstall", "--source", source, "--cloud", "azure", "--dry-run",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	if !strings.Contains(stdout, "helm uninstall layer") {
+		t.Fatalf("azure uninstall dry-run missing helm uninstall: %s", stdout)
+	}
+	if !strings.Contains(stdout, "infra/terraform/azure") {
+		t.Fatalf("azure uninstall dry-run should reference azure terraform dir: %s", stdout)
+	}
+}
+
+func TestInstallAzureUninstallExecute(t *testing.T) {
+	source := fakeInstallSource(t)
+	path, logPath, valuesPath := fakeInstallTools(t)
+	t.Setenv("PATH", path)
+	opts := Options{
+		Stdin: strings.NewReader(""),
+		Env: map[string]string{
+			"PATH": path, "INSTALL_TEST_LOG": logPath, "INSTALL_TEST_VALUES": valuesPath,
+		},
+		HomeDir: t.TempDir(), Version: "test",
+	}
+	_, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "uninstall", "--source", source, "--cloud", "azure",
+		"--resource-group", "az-rg", "--yes",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(commands)
+	for _, want := range []string{
+		"az aks get-credentials -g az-rg -n layer --overwrite-existing",
+		"helm uninstall layer --namespace layer --ignore-not-found --wait",
+		"kubectl delete namespace layer --ignore-not-found --wait=true",
+		"terraform -chdir=" + filepath.Join(source, "infra", "terraform", "azure") + " destroy",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("azure uninstall command log missing %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "aws ") {
+		t.Fatalf("azure uninstall must not call aws:\n%s", text)
+	}
+}
+
+func TestInstallAzureNoSecretsLeakedInDryRun(t *testing.T) {
+	source := fakeInstallSource(t)
+	opts := Options{
+		Stdin: strings.NewReader(""),
+		Env:   map[string]string{},
+		HomeDir: t.TempDir(), Version: "test",
+	}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure",
+		"--license-token", "v4.public.secret_token_value",
+		"--dashboard-password", "super_secret_password",
+		"--dry-run",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	output := stdout + stderr
+	if strings.Contains(output, "super_secret_password") {
+		t.Fatalf("dashboard password leaked in dry-run output")
+	}
+	if strings.Contains(output, "v4.public.secret_token_value") {
+		t.Fatalf("license token leaked in dry-run output")
+	}
+}
+
+func TestInstallAzureSubscriptionFallback(t *testing.T) {
+	source := fakeInstallSource(t)
+	path, logPath, valuesPath := fakeInstallTools(t)
+	t.Setenv("PATH", path)
+	opts := Options{
+		Stdin: strings.NewReader(""),
+		Env: map[string]string{
+			"PATH": path, "INSTALL_TEST_LOG": logPath, "INSTALL_TEST_VALUES": valuesPath,
+			"DASHBOARD_PASSWORD": "pw",
+		},
+		HomeDir: t.TempDir(), Version: "test",
+	}
+	_, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", source, "--cloud", "azure", "--resource-group", "rg", "--yes",
+	})
+	if code != ExitOK {
+		t.Fatalf("code=%d stderr=%s", code, stderr)
+	}
+	commands, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(commands), "az account show --query id -o tsv") {
+		t.Fatalf("expected az account show fallback: %s", commands)
+	}
+}
+
+func TestRenderInstallValuesAzure(t *testing.T) {
+	values, err := renderInstallValuesAzure(
+		installOptions{
+			layerVersion: "v1.0.0",
+			dashboardUser: "admin",
+			licenseToken: "v4.public.test",
+		},
+		"password",
+		map[string]string{
+			"storage_account_name": "teststorage",
+			"object_store_url":     "az://layer",
+		},
+		map[string]string{
+			"gateway": "gw-id", "dashboard": "db-id", "operator": "op-id", "worker": "wk-id",
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(values)
+	for _, want := range []string{
+		"layer-gateway-luxir:v1.0.0",
+		"layer-operator:v1.0.0",
+		"layer-dashboard:v1.0.0",
+		"storageAccountName: teststorage",
+		"url: az://layer",
+		"clientId: gw-id",
+		"clientId: db-id",
+		"clientId: op-id",
+		"clientId: wk-id",
+		"user: admin",
+		"password: password",
+		"existingSecret: hevlayer-license",
+	} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("azure values missing %q: %s", want, text)
+		}
+	}
+	if strings.Contains(text, "turbopuffer") || strings.Contains(text, "s3") || strings.Contains(text, "roleArn") {
+		t.Fatalf("azure values must not contain AWS-specific fields: %s", text)
 	}
 }

@@ -34,6 +34,7 @@ const (
 
 type installOptions struct {
 	source            string
+	cloud             string
 	profile           string
 	awsProfile        string
 	region            string
@@ -49,6 +50,8 @@ type installOptions struct {
 	skipTerraform     bool
 	assumeYes         bool
 	dryRun            bool
+	subscription      string
+	resourceGroup     string
 }
 
 type installProfile struct {
@@ -56,14 +59,26 @@ type installProfile struct {
 	overlay             string
 	systemNodeType      string
 	systemDataVolumeGiB int
+	azureNvmeVMSize     string
 }
 
-func resolveInstallProfile(name, chartDir string) (installProfile, error) {
+func resolveInstallProfile(name, chartDir, cloud string) (installProfile, error) {
 	if name == "" {
 		name = defaultInstallProfile
 	}
 	if name != "demo" && name != "indexing" {
 		return installProfile{}, cliError{message: fmt.Sprintf("invalid install profile %q: must be demo or indexing", name), code: ExitUsage}
+	}
+	if cloud == "azure" {
+		vmSize := "Standard_L8as_v3"
+		if name == "indexing" {
+			vmSize = "Standard_L16as_v3"
+		}
+		return installProfile{
+			name:            name,
+			overlay:         filepath.Join(chartDir, "values-azure.yaml"),
+			azureNvmeVMSize: vmSize,
+		}, nil
 	}
 	return installProfile{
 		name:                name,
@@ -77,7 +92,7 @@ func newInstallCommand(app App, flags *globalFlags) *cobra.Command {
 	opts := installOptions{}
 	cmd := &cobra.Command{
 		Use:   "install",
-		Short: "Provision AWS and install Layer",
+		Short: "Provision infrastructure and install Layer",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return app.runInstall(cmd, opts)
@@ -90,17 +105,20 @@ func newInstallCommand(app App, flags *globalFlags) *cobra.Command {
 
 func addInstallFlags(cmd *cobra.Command, opts *installOptions, includeSecrets bool) {
 	cmd.Flags().StringVar(&opts.source, "source", "", "Path to deployment source (env LAYER_SRC; default: walk up from working directory)")
+	cmd.Flags().StringVar(&opts.cloud, "cloud", "", "Cloud provider: aws or azure (env LAYER_CLOUD; default aws)")
 	cmd.Flags().StringVar(&opts.profile, "profile", "", "Install profile: demo or indexing (default demo)")
 	cmd.Flags().StringVar(&opts.awsProfile, "aws-profile", "", "AWS credentials profile (env AWS_PROFILE)")
-	cmd.Flags().StringVar(&opts.region, "region", "", "AWS region (env AWS_REGION; default us-east-1)")
-	cmd.Flags().StringVar(&opts.clusterName, "cluster-name", "", "EKS cluster name (env CLUSTER_NAME; default layer)")
+	cmd.Flags().StringVar(&opts.region, "region", "", "Cloud region (default us-east-1 for AWS, eastus2 for Azure)")
+	cmd.Flags().StringVar(&opts.clusterName, "cluster-name", "", "Cluster name (default layer)")
 	cmd.Flags().StringVar(&opts.namespace, "namespace", "", "Kubernetes namespace (env NAMESPACE; default layer)")
 	cmd.Flags().StringVar(&opts.helmRelease, "helm-release", "", "Helm release name (env HELM_RELEASE; default layer)")
-	cmd.Flags().StringVar(&opts.nodeType, "node-type", "", "System node instance type (env SYSTEM_NODE_INSTANCE_TYPE; profile default m8g.large)")
+	cmd.Flags().StringVar(&opts.nodeType, "node-type", "", "Node instance type (env SYSTEM_NODE_INSTANCE_TYPE; profile default varies by cloud)")
 	cmd.Flags().StringVar(&opts.layerVersion, "version", "", "Layer image tag (env LAYER_VERSION; default latest)")
 	cmd.Flags().BoolVar(&opts.skipTerraform, "skip-terraform", false, "Reuse existing Terraform outputs; install Helm components only")
 	cmd.Flags().BoolVarP(&opts.assumeYes, "yes", "y", false, "Skip the confirmation prompt")
 	cmd.Flags().BoolVar(&opts.dryRun, "dry-run", false, "Print the resolved plan and commands without changing anything")
+	cmd.Flags().StringVar(&opts.subscription, "subscription", "", "Azure subscription ID (env AZURE_SUBSCRIPTION_ID / ARM_SUBSCRIPTION_ID)")
+	cmd.Flags().StringVar(&opts.resourceGroup, "resource-group", "", "Azure resource group (env AZURE_RESOURCE_GROUP; default: cluster name)")
 	if includeSecrets {
 		cmd.Flags().StringVar(&opts.tpufKey, "turbopuffer-api-key", "", "Upstream store credential (env TURBOPUFFER_API_KEY)")
 		cmd.Flags().StringVar(&opts.licenseToken, "license-token", "", "Signed Layer license key (env LICENSE_TOKEN)")
@@ -109,11 +127,32 @@ func addInstallFlags(cmd *cobra.Command, opts *installOptions, includeSecrets bo
 	}
 }
 
+func validateCloud(cloud string) error {
+	if cloud != "aws" && cloud != "azure" {
+		return cliError{message: fmt.Sprintf("invalid --cloud value %q: must be aws or azure", cloud), code: ExitUsage}
+	}
+	return nil
+}
+
 func (app App) applyInstallDefaults(opts *installOptions) {
 	env := app.opts.Env
+	stringEnvDefault(&opts.cloud, env, "LAYER_CLOUD", "aws")
 	stringEnvDefault(&opts.profile, env, "LAYER_INSTALL_PROFILE", defaultInstallProfile)
-	stringEnvDefault(&opts.awsProfile, env, "AWS_PROFILE", "")
-	stringEnvDefault(&opts.region, env, "AWS_REGION", "us-east-1")
+
+	if opts.cloud == "azure" {
+		if opts.subscription == "" {
+			stringEnvDefault(&opts.subscription, env, "AZURE_SUBSCRIPTION_ID", "")
+		}
+		if opts.subscription == "" {
+			stringEnvDefault(&opts.subscription, env, "ARM_SUBSCRIPTION_ID", "")
+		}
+		stringEnvDefault(&opts.resourceGroup, env, "AZURE_RESOURCE_GROUP", "")
+		stringEnvDefault(&opts.region, env, "AZURE_LOCATION", "eastus2")
+	} else {
+		stringEnvDefault(&opts.awsProfile, env, "AWS_PROFILE", "")
+		stringEnvDefault(&opts.region, env, "AWS_REGION", "us-east-1")
+	}
+
 	stringEnvDefault(&opts.clusterName, env, "CLUSTER_NAME", "layer")
 	stringEnvDefault(&opts.namespace, env, "NAMESPACE", "layer")
 	stringEnvDefault(&opts.helmRelease, env, "HELM_RELEASE", "layer")
@@ -131,6 +170,10 @@ func (app App) applyInstallDefaults(opts *installOptions) {
 		default:
 			// Validation is performed by validateSkipTerraform so callers get a usage error.
 		}
+	}
+
+	if opts.cloud == "azure" && opts.resourceGroup == "" {
+		opts.resourceGroup = opts.clusterName
 	}
 }
 
@@ -150,15 +193,23 @@ func (app App) runInstall(cmd *cobra.Command, opts installOptions) error {
 	if err := validateSkipTerraform(app.opts.Env); err != nil {
 		return err
 	}
+	if err := validateCloud(opts.cloud); err != nil {
+		return err
+	}
 	source, err := app.resolveInstallSource(opts.source)
 	if err != nil {
 		return err
 	}
 	chartDir := filepath.Join(source, "infra", "helm", "layer")
-	profile, err := resolveInstallProfile(opts.profile, chartDir)
+	profile, err := resolveInstallProfile(opts.profile, chartDir, opts.cloud)
 	if err != nil {
 		return err
 	}
+
+	if opts.cloud == "azure" {
+		return app.runInstallAzure(cmd, source, opts, profile)
+	}
+
 	if opts.nodeType == "" {
 		opts.nodeType = profile.systemNodeType
 	}
@@ -419,6 +470,19 @@ func runExternal(ctx context.Context, dir string, env []string, stdout, stderr i
 	return nil
 }
 
+func runExternalStdin(ctx context.Context, dir string, env []string, stdin io.Reader, stdout, stderr io.Writer, name string, args ...string) error {
+	run := exec.CommandContext(ctx, name, args...)
+	run.Dir = dir
+	run.Env = env
+	run.Stdin = stdin
+	run.Stdout = stdout
+	run.Stderr = stderr
+	if err := run.Run(); err != nil {
+		return fmt.Errorf("%s failed: %w", filepath.Base(name), err)
+	}
+	return nil
+}
+
 func captureExternal(ctx context.Context, dir string, env []string, stderr io.Writer, name string, args ...string) (string, error) {
 	run := exec.CommandContext(ctx, name, args...)
 	run.Dir = dir
@@ -508,6 +572,12 @@ func newInstallStatusCommand(app App) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app.applyInstallDefaults(&opts)
+			if err := validateCloud(opts.cloud); err != nil {
+				return err
+			}
+			if opts.cloud == "azure" {
+				return app.runAzureStatus(cmd, opts)
+			}
 			if err := requireCommands("aws", "helm", "kubectl"); err != nil {
 				return err
 			}
@@ -550,20 +620,26 @@ func newInstallUninstallCommand(app App) *cobra.Command {
 	opts := installOptions{}
 	cmd := &cobra.Command{
 		Use:   "uninstall",
-		Short: "Remove Layer and destroy its provisioned AWS footprint",
+		Short: "Remove Layer and destroy its provisioned infrastructure",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app.applyInstallDefaults(&opts)
 			if err := validateSkipTerraform(app.opts.Env); err != nil {
 				return err
 			}
+			if err := validateCloud(opts.cloud); err != nil {
+				return err
+			}
 			source, err := app.resolveInstallSource(opts.source)
 			if err != nil {
 				return err
 			}
-			profile, err := resolveInstallProfile(opts.profile, filepath.Join(source, "infra", "helm", "layer"))
+			profile, err := resolveInstallProfile(opts.profile, filepath.Join(source, "infra", "helm", "layer"), opts.cloud)
 			if err != nil {
 				return err
+			}
+			if opts.cloud == "azure" {
+				return app.runAzureUninstall(cmd, source, opts, profile)
 			}
 			if opts.nodeType == "" {
 				opts.nodeType = profile.systemNodeType
@@ -595,11 +671,14 @@ func newInstallUninstallCommand(app App) *cobra.Command {
 }
 
 func addLifecycleFlags(cmd *cobra.Command, opts *installOptions) {
+	cmd.Flags().StringVar(&opts.cloud, "cloud", "", "Cloud provider: aws or azure (env LAYER_CLOUD; default aws)")
 	cmd.Flags().StringVar(&opts.awsProfile, "aws-profile", "", "AWS credentials profile (env AWS_PROFILE)")
-	cmd.Flags().StringVar(&opts.region, "region", "", "AWS region (env AWS_REGION; default us-east-1)")
-	cmd.Flags().StringVar(&opts.clusterName, "cluster-name", "", "EKS cluster name (env CLUSTER_NAME; default layer)")
+	cmd.Flags().StringVar(&opts.region, "region", "", "Cloud region (default us-east-1 for AWS, eastus2 for Azure)")
+	cmd.Flags().StringVar(&opts.clusterName, "cluster-name", "", "Cluster name (default layer)")
 	cmd.Flags().StringVar(&opts.namespace, "namespace", "", "Kubernetes namespace (env NAMESPACE; default layer)")
 	cmd.Flags().StringVar(&opts.helmRelease, "helm-release", "", "Helm release name (env HELM_RELEASE; default layer)")
+	cmd.Flags().StringVar(&opts.subscription, "subscription", "", "Azure subscription ID (env AZURE_SUBSCRIPTION_ID / ARM_SUBSCRIPTION_ID)")
+	cmd.Flags().StringVar(&opts.resourceGroup, "resource-group", "", "Azure resource group (env AZURE_RESOURCE_GROUP; default: cluster name)")
 }
 
 func (app App) executeUninstall(cmd *cobra.Command, source string, opts installOptions, profile installProfile) error {
