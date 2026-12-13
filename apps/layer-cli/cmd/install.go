@@ -57,6 +57,9 @@ type installOptions struct {
 	dryRun            bool
 	subscription      string
 	resourceGroup     string
+	project           string
+	zone              string
+	provisionOnly     bool
 }
 
 type installProfile struct {
@@ -104,20 +107,27 @@ func newInstallCommand(app App, flags *globalFlags) *cobra.Command {
 		},
 	}
 	addInstallFlags(cmd, &opts, true)
+	cmd.Flags().StringVar(&opts.project, "project", "", "GCP project ID (env GOOGLE_CLOUD_PROJECT)")
+	cmd.Flags().StringVar(&opts.zone, "zone", "", "GKE zone (env GOOGLE_CLOUD_ZONE; default <region>-c)")
+	cmd.Flags().BoolVar(&opts.provisionOnly, "provision-only", false, "Provision GCP infrastructure and print the registry path before installing images")
 	cmd.AddCommand(newInstallStatusCommand(app), newInstallUninstallCommand(app))
 	return cmd
 }
 
 func addInstallFlags(cmd *cobra.Command, opts *installOptions, includeSecrets bool) {
 	cmd.Flags().StringVar(&opts.source, "source", "", "Path to deployment source (env LAYER_SRC; default: walk up from working directory)")
-	cmd.Flags().StringVar(&opts.cloud, "cloud", "", "Cloud provider: aws or azure (env LAYER_CLOUD; default aws)")
+	clouds := "aws or azure"
+	if includeSecrets {
+		clouds = "aws, azure or gcp"
+	}
+	cmd.Flags().StringVar(&opts.cloud, "cloud", "", "Cloud provider: "+clouds+" (env LAYER_CLOUD; default aws)")
 	cmd.Flags().StringVar(&opts.profile, "profile", "", "Install profile: demo or indexing (default demo)")
 	cmd.Flags().StringVar(&opts.awsProfile, "aws-profile", "", "AWS credentials profile (env AWS_PROFILE)")
-	cmd.Flags().StringVar(&opts.region, "region", "", "Cloud region (default us-east-1 for AWS, eastus2 for Azure)")
+	cmd.Flags().StringVar(&opts.region, "region", "", "Cloud region (default us-east-1 for AWS, eastus2 for Azure, us-central1 for GCP)")
 	cmd.Flags().StringVar(&opts.clusterName, "cluster-name", "", "Cluster name (default layer)")
 	cmd.Flags().StringVar(&opts.namespace, "namespace", "", "Kubernetes namespace (env NAMESPACE; default layer)")
 	cmd.Flags().StringVar(&opts.helmRelease, "helm-release", "", "Helm release name (env HELM_RELEASE; default layer)")
-	cmd.Flags().StringVar(&opts.nodeType, "node-type", "", "Node instance type (env SYSTEM_NODE_INSTANCE_TYPE; profile default varies by cloud)")
+	cmd.Flags().StringVar(&opts.nodeType, "node-type", "", "Node instance type (env SYSTEM_NODE_INSTANCE_TYPE; GCP default c4a-highmem-32)")
 	cmd.Flags().StringVar(&opts.layerVersion, "version", "", "Layer image tag (env LAYER_VERSION; default latest)")
 	cmd.Flags().BoolVar(&opts.skipTerraform, "skip-terraform", false, "Reuse existing Terraform outputs; install Helm components only")
 	cmd.Flags().BoolVarP(&opts.assumeYes, "yes", "y", false, "Skip the confirmation prompt")
@@ -125,7 +135,7 @@ func addInstallFlags(cmd *cobra.Command, opts *installOptions, includeSecrets bo
 	cmd.Flags().StringVar(&opts.subscription, "subscription", "", "Azure subscription ID (env AZURE_SUBSCRIPTION_ID / ARM_SUBSCRIPTION_ID)")
 	cmd.Flags().StringVar(&opts.resourceGroup, "resource-group", "", "Azure resource group (env AZURE_RESOURCE_GROUP; default: cluster name)")
 	if includeSecrets {
-		cmd.Flags().StringVar(&opts.store, "store", "turbopuffer", "Vector store: turbopuffer or luxir (Pro)")
+		cmd.Flags().StringVar(&opts.store, "store", "turbopuffer", "Vector store: turbopuffer or luxir (Pro, required on GCP)")
 		cmd.Flags().StringVar(&opts.tpufKey, "turbopuffer-api-key", "", "Upstream store credential (env TURBOPUFFER_API_KEY)")
 		cmd.Flags().StringVar(&opts.licenseToken, "license-token", "", "Signed Layer license key (env LICENSE_TOKEN)")
 		cmd.Flags().StringVar(&opts.dashboardUser, "dashboard-user", "", "Dashboard Basic Auth user (env DASHBOARD_USER; default admin)")
@@ -133,7 +143,7 @@ func addInstallFlags(cmd *cobra.Command, opts *installOptions, includeSecrets bo
 	}
 }
 
-func validateCloud(cloud string) error {
+func validateLifecycleCloud(cloud string) error {
 	if cloud != "aws" && cloud != "azure" {
 		return cliError{message: fmt.Sprintf("invalid --cloud value %q: must be aws or azure", cloud), code: ExitUsage}
 	}
@@ -205,14 +215,26 @@ func stringEnvDefault(dst *string, env map[string]string, key, fallback string) 
 }
 
 func (app App) runInstall(cmd *cobra.Command, opts installOptions) error {
+	stringEnvDefault(&opts.cloud, app.opts.Env, "LAYER_CLOUD", "aws")
+	switch opts.cloud {
+	case "gcp":
+		if cmd.Flags().Changed("store") && opts.store != "luxir" {
+			return cliError{message: "--cloud gcp requires --store luxir", code: ExitUsage}
+		}
+		opts.store = "luxir"
+		return app.runGCPInstall(cmd, opts)
+	case "azure", "aws":
+		if cmd.Flags().Changed("project") || cmd.Flags().Changed("zone") || opts.provisionOnly {
+			return cliError{message: "--project, --zone and --provision-only require --cloud gcp", code: ExitUsage}
+		}
+	default:
+		return cliError{message: fmt.Sprintf("invalid --cloud value %q: must be aws, azure or gcp", opts.cloud), code: ExitUsage}
+	}
 	if opts.store != "turbopuffer" && opts.store != "luxir" {
 		return cliError{message: fmt.Sprintf("invalid store %q: must be turbopuffer or luxir", opts.store), code: ExitUsage}
 	}
 	app.applyInstallDefaults(&opts)
 	if err := validateSkipTerraform(app.opts.Env); err != nil {
-		return err
-	}
-	if err := validateCloud(opts.cloud); err != nil {
 		return err
 	}
 	source, err := app.resolveInstallSource(opts.source)
@@ -578,6 +600,10 @@ func (app App) installWizard(cmd *cobra.Command, reader *bufio.Reader, opts *ins
 }
 
 func (app App) resolveInstallSource(flagValue string) (string, error) {
+	return app.findInstallSource(flagValue, isInstallSource)
+}
+
+func (app App) findInstallSource(flagValue string, valid func(string) bool) (string, error) {
 	candidates := []string{}
 	if flagValue != "" {
 		candidates = append(candidates, flagValue)
@@ -590,7 +616,7 @@ func (app App) resolveInstallSource(flagValue string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if isInstallSource(abs) {
+		if valid(abs) {
 			return abs, nil
 		}
 	}
@@ -602,7 +628,7 @@ func (app App) resolveInstallSource(flagValue string) (string, error) {
 		return "", err
 	}
 	for {
-		if isInstallSource(dir) {
+		if valid(dir) {
 			return dir, nil
 		}
 		parent := filepath.Dir(dir)
@@ -637,7 +663,7 @@ func newInstallStatusCommand(app App) *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			app.applyInstallDefaults(&opts)
-			if err := validateCloud(opts.cloud); err != nil {
+			if err := validateLifecycleCloud(opts.cloud); err != nil {
 				return err
 			}
 			if opts.cloud == "azure" {
@@ -692,7 +718,7 @@ func newInstallUninstallCommand(app App) *cobra.Command {
 			if err := validateSkipTerraform(app.opts.Env); err != nil {
 				return err
 			}
-			if err := validateCloud(opts.cloud); err != nil {
+			if err := validateLifecycleCloud(opts.cloud); err != nil {
 				return err
 			}
 			source, err := app.resolveInstallSource(opts.source)

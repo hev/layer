@@ -2,6 +2,7 @@
 //! `object_store` crate. The backend and location come from a URL:
 //!
 //! - `s3://bucket[/prefix]`: Amazon S3 or an S3-compatible store (MinIO).
+//! - `gcs://bucket[/prefix]`: Google Cloud Storage via ADC (GKE Workload Identity).
 //! - `az://container[/prefix]`: Azure Blob Storage (or Azurite).
 //!
 //! [`ObjectStoreClient::from_env`] resolves `OBJECT_STORE_URL` first and falls
@@ -24,6 +25,7 @@ use futures::{StreamExt, TryStreamExt};
 use object_store::{
     aws::{AmazonS3, AmazonS3Builder, AmazonS3ConfigKey, S3ConditionalPut},
     azure::MicrosoftAzureBuilder,
+    gcp::GoogleCloudStorageBuilder,
     path::Path,
     signer::Signer,
     ObjectMeta, ObjectStore, ObjectStoreExt, PutMode, PutOptions, PutPayload, UpdateVersion,
@@ -44,6 +46,7 @@ const WITNESS_MAX_BYTES: u64 = 1024 * 1024;
 pub enum Backend {
     S3,
     Azure,
+    Gcs,
 }
 
 impl Backend {
@@ -51,15 +54,16 @@ impl Backend {
         match self {
             Self::S3 => "s3",
             Self::Azure => "az",
+            Self::Gcs => "gcs",
         }
     }
 }
 
-/// A parsed `s3://` or `az://` location.
+/// A parsed `s3://`, `gcs://` or `az://` location.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ObjectStoreUrl {
     pub backend: Backend,
-    /// S3 bucket or Azure container.
+    /// S3/GCS bucket or Azure container.
     pub bucket: String,
     /// Key prefix inside the bucket: empty, or ending in `/`.
     pub prefix: String,
@@ -70,6 +74,8 @@ impl ObjectStoreUrl {
         let url = url.trim();
         let (backend, rest) = if let Some(rest) = url.strip_prefix("s3://") {
             (Backend::S3, rest)
+        } else if let Some(rest) = url.strip_prefix("gcs://") {
+            (Backend::Gcs, rest)
         } else if let Some(rest) = url
             .strip_prefix("az://")
             .or_else(|| url.strip_prefix("azure://"))
@@ -77,7 +83,7 @@ impl ObjectStoreUrl {
             (Backend::Azure, rest)
         } else {
             return Err(S3Error(format!(
-                "{OBJECT_STORE_URL_ENV} must be s3://bucket[/prefix] or az://container[/prefix], got {url:?}"
+                "{OBJECT_STORE_URL_ENV} must be s3://bucket[/prefix], gcs://bucket[/prefix] or az://container[/prefix], got {url:?}"
             )));
         };
         let (bucket, prefix) = rest.split_once('/').unwrap_or((rest, ""));
@@ -185,7 +191,7 @@ impl LegacyEnv {
     }
 }
 
-/// [`S3Client`] and [`WitnessObjectStore`] on S3 or Azure Blob.
+/// [`S3Client`] and [`WitnessObjectStore`] on S3, GCS or Azure Blob.
 pub struct ObjectStoreClient {
     store: Arc<dyn ObjectStore>,
     location: ObjectStoreUrl,
@@ -261,6 +267,12 @@ impl ObjectStoreClient {
                 staging = staging_region.map(|region| (client.clone(), region));
                 client
             }
+            Backend::Gcs => Arc::new(
+                GoogleCloudStorageBuilder::from_env()
+                    .with_bucket_name(&location.bucket)
+                    .build()
+                    .map_err(store_error)?,
+            ),
             Backend::Azure => Arc::new(
                 MicrosoftAzureBuilder::from_env()
                     .with_container_name(&location.bucket)
@@ -665,11 +677,14 @@ impl WitnessObjectStore for ObjectStoreClient {
         if result.meta.size > WITNESS_MAX_BYTES {
             return Err(S3Error("witness object missing/big content length".into()));
         }
-        let etag = result
-            .meta
-            .e_tag
-            .clone()
-            .ok_or_else(|| S3Error("witness object lacks ETag".into()))?;
+        // GCS compares generations on conditional writes. Witness callers
+        // treat the returned etag as an opaque compare-and-swap token.
+        let etag = match self.location.backend {
+            Backend::Gcs => &result.meta.version,
+            _ => &result.meta.e_tag,
+        }
+        .clone()
+        .ok_or_else(|| S3Error("witness object lacks version token".into()))?;
         let bytes = result.bytes().await.map_err(store_error)?.to_vec();
         Ok(Some(WitnessObject { bytes, etag }))
     }
@@ -682,6 +697,12 @@ impl WitnessObjectStore for ObjectStoreClient {
     ) -> Result<bool, S3Error> {
         let mode = match expected {
             None => PutMode::Create,
+            Some(generation) if self.location.backend == Backend::Gcs => {
+                PutMode::Update(UpdateVersion {
+                    e_tag: None,
+                    version: Some(generation.to_string()),
+                })
+            }
             Some(etag) => PutMode::Update(UpdateVersion {
                 e_tag: Some(etag.to_string()),
                 version: None,
@@ -707,6 +728,10 @@ mod tests {
         let url = ObjectStoreUrl::parse("s3://bucket").unwrap();
         assert_eq!(url.backend, Backend::S3);
         assert_eq!(url.prefix, "");
+        let url = ObjectStoreUrl::parse("gcs://bucket/state").unwrap();
+        assert_eq!(url.backend, Backend::Gcs);
+        assert_eq!(url.uri_of("a"), "gcs://bucket/state/a");
+        assert!(ObjectStoreUrl::parse("gcs:///state").is_err());
         assert!(ObjectStoreUrl::parse("gs://bucket").is_err());
         assert!(ObjectStoreUrl::parse("s3:///prefix").is_err());
         assert!(ObjectStoreUrl::parse("s3://b/a//c").is_err());

@@ -1,6 +1,8 @@
+{{- if ne (include "layer.cloud" .) "gcp" }}
 apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ .Release.Namespace }}
   labels:
     {{- include "layer.labels" . | nindent 4 }}
+{{- end }}

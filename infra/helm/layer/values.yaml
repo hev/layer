@@ -1,4 +1,4 @@
-# Target cloud: aws (default) or azure. aws is layer-prod on EKS: ALB ingress,
+# Target cloud: aws (default), azure or gcp (see values-gcp.yaml). aws is layer-prod on EKS: ALB ingress,
 # EBS gp3, Karpenter EC2NodeClass, IRSA, aws-cli artifact copies and S3
 # backups. azure is AKS: app-routing nginx ingress with cert-manager TLS,
 # managed-csi-premium disks, Node Auto Provisioning AKSNodeClass pools,
@@ -6,10 +6,12 @@
 # DaemonSet. Settings for the azure branch live under `azure:` below; the aws
 # render does not read them.
 cloud: aws
+gcp:
+  generateGatewayKey: false
 
 # Durable object storage root for Layer state (snapshots, history, witness),
 # rendered as OBJECT_STORE_URL on the gateway and operator: s3://<bucket>[/prefix]
-# or az://<container>[/prefix]. Blank keeps the S3_* settings under `s3:`
+# gcs://<bucket>[/prefix] or az://<container>[/prefix]. Blank keeps the S3_* settings under `s3:`
 # alone. With an s3:// URL and a blank s3.bucket, S3_BUCKET is taken from the
 # URL, so MinIO and S3 installs can set one value (plus s3.endpoint for MinIO).
 objectStore:
@@ -590,6 +592,7 @@ s3:
   endpoint: ""
 
 serviceAccount:
+  gcpServiceAccount: "" # IAM service account email for GKE Workload Identity
   create: true
   name: layer
   roleArn: ""  # gateway IRSA for S3 and Cost Explorer access

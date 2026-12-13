@@ -402,9 +402,9 @@ func TestInstallRejectsInvalidCloud(t *testing.T) {
 	source := fakeInstallSource(t)
 	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
 	_, stderr, code := runCLIWithOptions(t, opts, []string{
-		"install", "--source", source, "--cloud", "gcp", "--dry-run",
+		"install", "--source", source, "--cloud", "unsupported", "--dry-run",
 	})
-	if code != ExitUsage || !strings.Contains(stderr, "must be aws or azure") {
+	if code != ExitUsage || !strings.Contains(stderr, "must be aws, azure or gcp") {
 		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
 }

@@ -130,12 +130,12 @@ priorityClassName: {{ index $root.Values.priorityClasses .tier "name" }}
 {{- end }}
 
 {{/*
-Target cloud: "aws" (default) or "azure". Fails on anything else.
+Target cloud: "aws" (default), "azure" or "gcp". Fails on anything else.
 */}}
 {{- define "layer.cloud" -}}
 {{- $cloud := default "aws" .Values.cloud -}}
-{{- if not (has $cloud (list "aws" "azure")) -}}
-{{- fail (printf "cloud must be aws or azure, got %q" $cloud) -}}
+{{- if not (has $cloud (list "aws" "azure" "gcp")) -}}
+{{- fail (printf "cloud must be aws or azure or gcp, got %q" $cloud) -}}
 {{- end -}}
 {{- $cloud -}}
 {{- end }}
@@ -182,7 +182,11 @@ nothing on a default AWS install; call inside an `if` so no blank line is left:
 {{- define "layer.objectStoreEnv" -}}
 {{- $url := .Values.objectStore.url | default "" | trim -}}
 {{- $azure := include "layer.azure" . -}}
-{{- if and $url (not (or (hasPrefix "s3://" $url) (hasPrefix "az://" $url))) -}}
+{{- if eq (include "layer.cloud" .) "gcp" -}}
+{{- if not (regexMatch "^gcs://[^/ ]+(/.*)?$" $url) -}}
+{{- fail "cloud=gcp requires objectStore.url gcs://<bucket>[/prefix]" -}}
+{{- end -}}
+{{- else if and $url (not (or (hasPrefix "s3://" $url) (hasPrefix "az://" $url))) -}}
 {{- fail (printf "objectStore.url must be s3://<bucket>[/prefix] or az://<container>[/prefix], got %q" $url) -}}
 {{- end -}}
 {{- if and (not $azure) (hasPrefix "az://" $url) -}}

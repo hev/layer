@@ -76,6 +76,12 @@ spec:
         {{- include "layer.nodeSelector" (dict "root" $ "role" (include "layer.nodeRole" $.Values.gateway.nodeRole)) | nindent 8 }}
       tolerations:
         {{- include "layer.roleToleration" (dict "role" (include "layer.nodeRole" $.Values.gateway.nodeRole)) | nindent 8 }}
+        {{- if eq (include "layer.cloud" .) "gcp" }}
+        - key: kubernetes.io/arch
+          operator: Equal
+          value: arm64
+          effect: NoSchedule
+        {{- end }}
       {{- $vmBudget := and $metricsEmbedded (include "layer.vmBudgetEnabled" .) }}
       {{- if or .Values.gateway.lattice.enabled .Values.gateway.localClip.enabled .Values.gateway.localModels.enabled $vmBudget }}
       initContainers:

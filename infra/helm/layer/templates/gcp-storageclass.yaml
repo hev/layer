@@ -1,0 +1,15 @@
+{{- if eq (include "layer.cloud" .) "gcp" }}
+# C4A accepts Hyperdisk, while GKE's premium-rwo provisions pd-ssd.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: layer-hyperdisk-balanced
+  labels:
+    {{- include "layer.labels" . | nindent 4 }}
+provisioner: pd.csi.storage.gke.io
+parameters:
+  type: hyperdisk-balanced
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+{{- end }}
