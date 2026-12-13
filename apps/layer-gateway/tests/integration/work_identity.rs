@@ -164,6 +164,7 @@ async fn read(app: &Gateway, data: Value) -> (StatusCode, Value) {
     call(app, WORKSPACE, KEY, true, data).await
 }
 
+#[track_caller]
 fn ok((status, value): (StatusCode, Value)) -> Value {
     assert_eq!(status, StatusCode::OK, "{value}");
     value

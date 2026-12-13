@@ -44,7 +44,10 @@ fn configured_pool() -> Option<Database> {
     }
     let pool = PgPoolOptions::new()
         .max_connections(8)
-        .acquire_timeout(Duration::from_secs(1))
+        // Connection establishment includes TLS/authentication and schema validation.
+        // Give cold pools room under CI load; transaction lock admission remains
+        // independently bounded to one second and requests to five seconds.
+        .acquire_timeout(Duration::from_secs(3))
         .after_connect(|connection, _| {
             Box::pin(async move {
                 sqlx::query("SET search_path = pg_catalog, pg_temp")

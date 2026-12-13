@@ -160,7 +160,9 @@ spec:
           spec:
             properties:
               credentialRef:
-                description: Secret keys `username` and `password`, never copied into status.
+                description: |-
+                  `kind: aerospike`: Secret keys `username` and `password`.
+                  `kind: postgres`: Secret key `databaseUrl`. Never copied into status.
                 properties:
                   name:
                     maxLength: 253
@@ -170,17 +172,46 @@ spec:
                 - name
                 type: object
               hosts:
+                description: 'Aerospike seed hosts. Required for `kind: aerospike` only.'
+                nullable: true
+                type: string
+              kind:
+                default: aerospike
+                description: |-
+                  Journal backend. `aerospike` (the default, for existing buffers) or
+                  `postgres`, the gateway's queue Postgres or an external one.
+                enum:
+                - aerospike
+                - postgres
                 type: string
               namespace:
+                description: 'Aerospike namespace. Required for `kind: aerospike` only.'
+                nullable: true
                 type: string
+              postgres:
+                description: 'Postgres journal settings. Allowed for `kind: postgres` only.'
+                nullable: true
+                properties:
+                  table:
+                    default: layer_cdc_journal
+                    description: |-
+                      Unquoted table name, `[a-z_][a-z0-9_]{0,62}`. One table may hold the
+                      journals of many CDC bindings; each journal is one row.
+                    pattern: ^[a-z_][a-z0-9_]{0,62}$
+                    type: string
+                type: object
               set:
+                description: 'Aerospike set. Required for `kind: aerospike` only.'
+                nullable: true
                 type: string
             required:
             - credentialRef
-            - hosts
-            - namespace
-            - set
             type: object
+            x-kubernetes-validations:
+            - message: kind aerospike requires hosts, namespace and set, and takes no postgres block
+              rule: (has(self.kind) && self.kind == 'postgres') || (has(self.hosts) && has(self.namespace) && has(self.set) && !has(self.postgres))
+            - message: kind postgres takes no Aerospike hosts, namespace or set
+              rule: '!(has(self.kind) && self.kind == ''postgres'') || (!has(self.hosts) && !has(self.namespace) && !has(self.set))'
           status:
             nullable: true
             properties:

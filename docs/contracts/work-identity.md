@@ -112,7 +112,7 @@ An over-depth address in a resolve request is invalid input.
 
 Layer allows one database transaction attempt per request, with a five-second
 deadline for database work after request decoding. Each gateway process has
-an eight-connection identity pool with a one-second acquisition timeout.
+an eight-connection identity pool with a three-second acquisition timeout.
 Within the transaction, PostgreSQL uses a one-second lock timeout, a
 two-second statement timeout and a five-second idle-in-transaction timeout.
 
