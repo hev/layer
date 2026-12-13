@@ -30,6 +30,7 @@ const (
 	defaultInstallProfile = "demo"
 	defaultSystemNodeType = "m8g.large"
 	defaultSystemDataGiB  = 80
+	defaultLuxirNodeType  = "m7i.xlarge"
 )
 
 type installOptions struct {
@@ -42,7 +43,11 @@ type installOptions struct {
 	namespace         string
 	helmRelease       string
 	nodeType          string
+	store             string
 	tpufKey           string
+	luxirImage        string
+	luxirGatewayImage string
+	luxirGatewayKey   string
 	layerVersion      string
 	licenseToken      string
 	dashboardUser     string
@@ -120,6 +125,7 @@ func addInstallFlags(cmd *cobra.Command, opts *installOptions, includeSecrets bo
 	cmd.Flags().StringVar(&opts.subscription, "subscription", "", "Azure subscription ID (env AZURE_SUBSCRIPTION_ID / ARM_SUBSCRIPTION_ID)")
 	cmd.Flags().StringVar(&opts.resourceGroup, "resource-group", "", "Azure resource group (env AZURE_RESOURCE_GROUP; default: cluster name)")
 	if includeSecrets {
+		cmd.Flags().StringVar(&opts.store, "store", "turbopuffer", "Vector store: turbopuffer or luxir (Pro)")
 		cmd.Flags().StringVar(&opts.tpufKey, "turbopuffer-api-key", "", "Upstream store credential (env TURBOPUFFER_API_KEY)")
 		cmd.Flags().StringVar(&opts.licenseToken, "license-token", "", "Signed Layer license key (env LICENSE_TOKEN)")
 		cmd.Flags().StringVar(&opts.dashboardUser, "dashboard-user", "", "Dashboard Basic Auth user (env DASHBOARD_USER; default admin)")
@@ -158,7 +164,17 @@ func (app App) applyInstallDefaults(opts *installOptions) {
 	stringEnvDefault(&opts.helmRelease, env, "HELM_RELEASE", "layer")
 	stringEnvDefault(&opts.nodeType, env, "SYSTEM_NODE_INSTANCE_TYPE", "")
 	stringEnvDefault(&opts.layerVersion, env, "LAYER_VERSION", "latest")
-	stringEnvDefault(&opts.tpufKey, env, "TURBOPUFFER_API_KEY", "")
+	if opts.cloud == "aws" && opts.store == "luxir" {
+		opts.luxirGatewayImage = strings.TrimSpace(env["LAYER_LUXIR_GATEWAY_IMAGE"])
+		opts.luxirImage = strings.TrimSpace(env["LAYER_LUXIR_IMAGE"])
+		opts.luxirGatewayKey = strings.TrimSpace(env["LAYER_LUXIR_GATEWAY_API_KEY"])
+		opts.tpufKey = ""
+		if opts.nodeType == "" {
+			opts.nodeType = defaultLuxirNodeType
+		}
+	} else {
+		stringEnvDefault(&opts.tpufKey, env, "TURBOPUFFER_API_KEY", "")
+	}
 	stringEnvDefault(&opts.licenseToken, env, "LICENSE_TOKEN", "")
 	stringEnvDefault(&opts.dashboardUser, env, "DASHBOARD_USER", "admin")
 	stringEnvDefault(&opts.dashboardPassword, env, "DASHBOARD_PASSWORD", "")
@@ -189,6 +205,9 @@ func stringEnvDefault(dst *string, env map[string]string, key, fallback string) 
 }
 
 func (app App) runInstall(cmd *cobra.Command, opts installOptions) error {
+	if opts.store != "turbopuffer" && opts.store != "luxir" {
+		return cliError{message: fmt.Sprintf("invalid store %q: must be turbopuffer or luxir", opts.store), code: ExitUsage}
+	}
 	app.applyInstallDefaults(&opts)
 	if err := validateSkipTerraform(app.opts.Env); err != nil {
 		return err
@@ -220,8 +239,14 @@ func (app App) runInstall(cmd *cobra.Command, opts installOptions) error {
 			return err
 		}
 	}
-	if opts.tpufKey == "" {
+	if opts.store == "turbopuffer" && opts.tpufKey == "" {
 		return cliError{message: "a Turbopuffer API key is required: pass --turbopuffer-api-key or set TURBOPUFFER_API_KEY", code: ExitUsage}
+	}
+
+	if opts.store == "luxir" && !opts.dryRun {
+		if opts.luxirGatewayImage == "" || opts.luxirImage == "" || opts.luxirGatewayKey == "" {
+			return cliError{message: "Luxir requires LAYER_LUXIR_GATEWAY_IMAGE, LAYER_LUXIR_IMAGE, and LAYER_LUXIR_GATEWAY_API_KEY", code: ExitUsage}
+		}
 	}
 
 	printInstallPlan(cmd.ErrOrStderr(), source, opts, profile)
@@ -257,6 +282,7 @@ func printInstallPlan(w io.Writer, source string, opts installOptions, profile i
 	fmt.Fprintf(w, "  Source checkout   %s\n", source)
 	fmt.Fprintf(w, "  Install profile   %s (%s)\n", profile.name, profile.overlay)
 	fmt.Fprintf(w, "  AWS profile       %s\n", orLabel(opts.awsProfile, "(ambient credentials)"))
+	fmt.Fprintf(w, "  Vector store      %s\n", opts.store)
 	fmt.Fprintf(w, "  Region            %s\n", opts.region)
 	fmt.Fprintf(w, "  Cluster           %s\n", opts.clusterName)
 	fmt.Fprintf(w, "  Namespace         %s\n", opts.namespace)
@@ -273,11 +299,14 @@ func printInstallDryRun(w io.Writer, source string, opts installOptions, profile
 	fmt.Fprintln(w, "dry run — resolved commands:")
 	if !opts.skipTerraform {
 		fmt.Fprintf(w, "  terraform -chdir=%s init -input=false\n", tfDir)
-		fmt.Fprintf(w, "  terraform -chdir=%s apply -auto-approve -input=false -var region=%s -var cluster_name=%s -var kubernetes_namespace=%s -var bootstrap_cluster=true -var system_node_instance_type=%s -var system_node_data_volume_size=%d\n", tfDir, opts.region, opts.clusterName, opts.namespace, opts.nodeType, profile.systemDataVolumeGiB)
+		fmt.Fprintf(w, "  terraform -chdir=%s %s\n", tfDir, strings.Join(terraformArgs("apply", opts, profile, true), " "))
 	}
 	fmt.Fprintf(w, "  aws eks update-kubeconfig --region %s --name <terraform:cluster_name>\n", opts.region)
 	fmt.Fprintf(w, "  %s\n", filepath.Join(source, "scripts", "deploy-lb-controller.sh"))
 	fmt.Fprintf(w, "  %s\n", filepath.Join(source, "scripts", "deploy-karpenter.sh"))
+	if opts.store == "luxir" {
+		fmt.Fprintln(w, "  Generated Helm values select dedicated Luxir with gateway bearer authentication.")
+	}
 	fmt.Fprintf(w, "  helm upgrade --install %s %s --namespace <terraform:layer_namespace> --create-namespace -f %s -f <generated-values.yaml>\n", opts.helmRelease, chartDir, profile.overlay)
 	fmt.Fprintln(w, "  kubectl rollout status statefulset --selector app.kubernetes.io/instance="+opts.helmRelease+",app.kubernetes.io/component=gateway --timeout=10m")
 }
@@ -363,7 +392,9 @@ func (app App) executeInstall(cmd *cobra.Command, source string, opts installOpt
 		return err
 	}
 	fmt.Fprintln(cmd.ErrOrStderr(), "\n==> Done. Next steps: https://hevlayer.com/docs/quickstart/")
-	if generatedPassword {
+	if generatedPassword && opts.store == "luxir" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "The generated dashboard password is in the Helm release Secret (dashboard-basic-auth-password).")
+	} else if generatedPassword {
 		fmt.Fprintf(cmd.ErrOrStderr(), "\n==> Dashboard credentials: %s / %s\n", opts.dashboardUser, password)
 	}
 	return runExternal(cmd.Context(), source, env, cmd.OutOrStdout(), cmd.ErrOrStderr(), "kubectl", "-n", outputs["layer_namespace"], "get", "pods")
@@ -382,6 +413,9 @@ func terraformArgs(action string, opts installOptions, profile installProfile, a
 		"-var", "system_node_instance_type="+opts.nodeType,
 		"-var", fmt.Sprintf("system_node_data_volume_size=%d", profile.systemDataVolumeGiB),
 	)
+	if action == "apply" && opts.store == "luxir" {
+		args = append(args, "-var", "installer_enable_network_policy=true")
+	}
 	return args
 }
 
@@ -389,6 +423,10 @@ func installEnvironment(base map[string]string, opts installOptions) []string {
 	merged := make(map[string]string, len(base)+2)
 	for key, value := range base {
 		merged[key] = value
+	}
+	if opts.store == "luxir" {
+		delete(merged, "TURBOPUFFER_API_KEY")
+		delete(merged, "LAYER_LUXIR_GATEWAY_API_KEY")
 	}
 	if opts.awsProfile != "" {
 		merged["AWS_PROFILE"] = opts.awsProfile
@@ -415,6 +453,7 @@ func withEnv(env []string, key, value string) []string {
 func renderInstallValues(opts installOptions, dashboardPassword string, out map[string]string) ([]byte, error) {
 	values := map[string]any{
 		"vectorStore": map[string]any{
+			"kind":        "turbopuffer",
 			"credential":  map[string]any{"apiKey": opts.tpufKey},
 			"endpoint":    map[string]any{"url": "https://api.turbopuffer.com", "region": "aws-" + opts.region},
 			"inboundAuth": map[string]any{"mode": "deriveFromStore"},
@@ -433,6 +472,32 @@ func renderInstallValues(opts installOptions, dashboardPassword string, out map[
 		"documentCache": map[string]any{
 			"karpenter": map[string]any{"clusterName": out["cluster_name"], "instanceProfile": out["karpenter_node_instance_profile_name"]},
 		},
+	}
+	if opts.store == "luxir" {
+		values["gateway"] = map[string]any{"image": opts.luxirGatewayImage}
+		values["vectorStore"] = map[string]any{
+			"name":     "luxir-default",
+			"kind":     "luxir",
+			"endpoint": map[string]any{"url": "", "region": "aws-" + opts.region},
+			"inboundAuth": map[string]any{
+				"mode": "keys",
+				"keys": []map[string]any{{
+					"name": "worker", "apiKey": opts.luxirGatewayKey, "scopes": []string{"read", "write", "admin"},
+				}},
+			},
+		}
+		values["luxir"] = map[string]any{
+			"enabled":     true,
+			"image":       opts.luxirImage,
+			"persistence": map[string]any{"storageClassName": "gp3"},
+			"nodeSelector": map[string]string{
+				"kubernetes.io/arch":      "amd64",
+				"layer.hev.dev/node-role": "system",
+			},
+			"tolerations": []map[string]string{{
+				"key": "layer.hev.dev/node-role", "operator": "Equal", "value": "system", "effect": "NoSchedule",
+			}},
+		}
 	}
 	if opts.licenseToken != "" {
 		values["license"] = map[string]any{"token": opts.licenseToken}
@@ -502,7 +567,7 @@ func (app App) installWizard(cmd *cobra.Command, reader *bufio.Reader, opts *ins
 		}
 		opts.awsProfile = strings.TrimSpace(answer)
 	}
-	if opts.tpufKey == "" {
+	if opts.store == "turbopuffer" && opts.tpufKey == "" {
 		answer, err := promptLineW(w, reader, "Turbopuffer API key: ")
 		if err != nil {
 			return err

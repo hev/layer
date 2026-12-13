@@ -23,11 +23,11 @@ func fakeInstallSource(t *testing.T) string {
 	for name, contents := range map[string]string{
 		"infra/helm/layer/Chart.yaml":                  "apiVersion: v2\nname: layer\nversion: 0.1.0\n",
 		"infra/helm/layer/values-demo.yaml":            "documentCache:\n  storage:\n    pvc:\n      enabled: true\n",
-		"infra/helm/layer/values-indexing.yaml":         "documentCache:\n  karpenter:\n    enabled: true\n",
-		"infra/helm/layer/values-azure.yaml":            "cloud: azure\nobjectStore:\n  url: az://layer\n",
+		"infra/helm/layer/values-indexing.yaml":        "documentCache:\n  karpenter:\n    enabled: true\n",
+		"infra/helm/layer/values-azure.yaml":           "cloud: azure\nobjectStore:\n  url: az://layer\n",
 		"infra/helm/layer/crds/hevlayer.com_crds.yaml": "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: vectorstores.hevlayer.com\n",
-		"scripts/deploy-lb-controller.sh":               "#!/bin/sh\nexit 0\n",
-		"scripts/deploy-karpenter.sh":                   "#!/bin/sh\nexit 0\n",
+		"scripts/deploy-lb-controller.sh":              "#!/bin/sh\nexit 0\n",
+		"scripts/deploy-karpenter.sh":                  "#!/bin/sh\nexit 0\n",
 	} {
 		mode := os.FileMode(0o644)
 		if strings.HasSuffix(name, ".sh") {
@@ -50,6 +50,9 @@ func fakeInstallTools(t *testing.T) (path, logPath, valuesPath string) {
 		"kubectl": "#!/bin/sh\necho kubectl \"$@\" >> \"$INSTALL_TEST_LOG\"\n",
 		"helm": `#!/bin/sh
 echo helm "$@" >> "$INSTALL_TEST_LOG"
+if [ "${INSTALL_TEST_EXPECT_KEYLESS:-}" = "1" ]; then
+  if [ "${TURBOPUFFER_API_KEY+x}${LAYER_LUXIR_GATEWAY_API_KEY+x}" ]; then exit 1; fi
+fi
 previous=""
 for argument in "$@"; do
   if [ "$previous" = "-f" ]; then values="$argument"; fi
@@ -163,6 +166,9 @@ func TestInstallEnvCompatibility(t *testing.T) {
 	if code != ExitOK {
 		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
+	if !strings.Contains(stderr, "Vector store      turbopuffer") {
+		t.Fatal("key-driven install did not select Turbopuffer")
+	}
 	for _, want := range []string{"region=us-west-2", "cluster_name=env-cluster", "kubernetes_namespace=env-ns", "system_node_instance_type=m8g.xlarge", "helm upgrade --install env-release"} {
 		if !strings.Contains(stdout, want) {
 			t.Fatalf("stdout missing %q: %s", want, stdout)
@@ -182,7 +188,7 @@ func TestInstallNonInteractiveRequiresYes(t *testing.T) {
 func TestInstallNonInteractiveRequiresTurbopufferKey(t *testing.T) {
 	source := fakeInstallSource(t)
 	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
-	_, stderr, code := runCLIWithOptions(t, opts, []string{"install", "--source", source, "--yes"})
+	_, stderr, code := runCLIWithOptions(t, opts, []string{"install", "--source", source, "--store", "turbopuffer", "--yes"})
 	if code != ExitUsage || !strings.Contains(stderr, "TURBOPUFFER_API_KEY") {
 		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
@@ -261,7 +267,7 @@ func TestInstallExecutesTerraformProfileOverlayAndHelm(t *testing.T) {
 		},
 		HomeDir: t.TempDir(), Version: "test",
 	}
-	_, stderr, code := runCLIWithOptions(t, opts, []string{"install", "--source", source, "--profile", "indexing", "--yes"})
+	_, stderr, code := runCLIWithOptions(t, opts, []string{"install", "--source", source, "--store", "turbopuffer", "--profile", "indexing", "--yes"})
 	if code != ExitOK {
 		t.Fatalf("code=%d stderr=%s", code, stderr)
 	}
@@ -286,7 +292,10 @@ func TestInstallExecutesTerraformProfileOverlayAndHelm(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(values), "apiKey: tpuf-integration") || !strings.Contains(string(values), "password: dashboard-secret") {
+	if strings.Contains(commandText, "installer_enable_network_policy") {
+		t.Fatal("Turbopuffer install enabled Luxir network policy provisioning")
+	}
+	if !strings.Contains(string(values), "kind: turbopuffer") || !strings.Contains(string(values), "apiKey: tpuf-integration") || !strings.Contains(string(values), "password: dashboard-secret") {
 		t.Fatalf("generated Helm values incomplete: %s", values)
 	}
 }
@@ -400,6 +409,16 @@ func TestInstallRejectsInvalidCloud(t *testing.T) {
 	}
 }
 
+func TestInstallAzureLuxirUsesAzureNodeType(t *testing.T) {
+	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", fakeInstallSource(t), "--cloud", "azure", "--store", "luxir", "--dry-run",
+	})
+	if code != ExitOK || !strings.Contains(stdout+stderr, "nvme_pool_vm_size=Standard_L8as_v3") {
+		t.Fatalf("expected the Azure demo VM size, got code=%d stdout=%s stderr=%s", code, stdout, stderr)
+	}
+}
+
 func TestInstallAzureDryRunDemoProfile(t *testing.T) {
 	source := fakeInstallSource(t)
 	opts := Options{Stdin: strings.NewReader(""), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test"}
@@ -502,11 +521,11 @@ func TestInstallAzureEnvDefaults(t *testing.T) {
 	opts := Options{
 		Stdin: strings.NewReader(""),
 		Env: map[string]string{
-			"LAYER_CLOUD":             "azure",
-			"AZURE_SUBSCRIPTION_ID":   "sub-from-env",
-			"AZURE_RESOURCE_GROUP":    "rg-from-env",
-			"AZURE_LOCATION":          "westus3",
-			"CLUSTER_NAME":            "env-cluster",
+			"LAYER_CLOUD":           "azure",
+			"AZURE_SUBSCRIPTION_ID": "sub-from-env",
+			"AZURE_RESOURCE_GROUP":  "rg-from-env",
+			"AZURE_LOCATION":        "westus3",
+			"CLUSTER_NAME":          "env-cluster",
 		},
 		HomeDir: t.TempDir(), Version: "test",
 	}
@@ -730,8 +749,8 @@ func TestInstallAzureUninstallExecute(t *testing.T) {
 func TestInstallAzureNoSecretsLeakedInDryRun(t *testing.T) {
 	source := fakeInstallSource(t)
 	opts := Options{
-		Stdin: strings.NewReader(""),
-		Env:   map[string]string{},
+		Stdin:   strings.NewReader(""),
+		Env:     map[string]string{},
 		HomeDir: t.TempDir(), Version: "test",
 	}
 	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
@@ -782,9 +801,9 @@ func TestInstallAzureSubscriptionFallback(t *testing.T) {
 func TestRenderInstallValuesAzure(t *testing.T) {
 	values, err := renderInstallValuesAzure(
 		installOptions{
-			layerVersion: "v1.0.0",
+			layerVersion:  "v1.0.0",
 			dashboardUser: "admin",
-			licenseToken: "v4.public.test",
+			licenseToken:  "v4.public.test",
 		},
 		"password",
 		map[string]string{
@@ -819,5 +838,92 @@ func TestRenderInstallValuesAzure(t *testing.T) {
 	}
 	if strings.Contains(text, "turbopuffer") || strings.Contains(text, "s3") || strings.Contains(text, "roleArn") {
 		t.Fatalf("azure values must not contain AWS-specific fields: %s", text)
+	}
+}
+
+func TestInstallLuxirDryRunWithoutTurbopufferKey(t *testing.T) {
+	opts := Options{
+		Stdin: strings.NewReader("\n"), Env: map[string]string{}, HomeDir: t.TempDir(), Version: "test",
+		StdinIsTerminal: true, StdoutIsTerminal: true,
+	}
+	stdout, stderr, code := runCLIWithOptions(t, opts, []string{
+		"install", "--source", fakeInstallSource(t), "--store", "luxir", "--dry-run",
+	})
+	if code != ExitOK {
+		t.Fatalf("dry run failed with exit code %d: %s", code, stderr)
+	}
+	for _, want := range []string{"Vector store      luxir", "installer_enable_network_policy=true", "system_node_instance_type=m7i.xlarge", "dedicated Luxir"} {
+		if !strings.Contains(stdout+stderr, want) {
+			t.Errorf("plan missing %q", want)
+		}
+	}
+	if strings.Contains(stdout+stderr, "Turbopuffer API key") {
+		t.Fatal("Luxir dry run requested a Turbopuffer API key")
+	}
+}
+
+func TestInstallLuxirNonInteractive(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		args    []string
+		tpufKey string
+	}{
+		{name: "no upstream key"},
+		{name: "ignore upstream key", args: []string{"--turbopuffer-api-key", "mock-flag-key"}, tpufKey: "mock-env-key"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path, logPath, valuesPath := fakeInstallTools(t)
+			t.Setenv("PATH", path)
+			opts := Options{
+				Stdin: strings.NewReader(""),
+				Env: map[string]string{
+					"PATH": path, "INSTALL_TEST_LOG": logPath, "INSTALL_TEST_VALUES": valuesPath,
+					"INSTALL_TEST_EXPECT_KEYLESS": "1", "DASHBOARD_PASSWORD": "mock-dashboard-password",
+					"LAYER_LUXIR_GATEWAY_IMAGE":   "registry.example/layer-gateway-luxir:preview",
+					"LAYER_LUXIR_IMAGE":           "registry.example/luxir:preview",
+					"LAYER_LUXIR_GATEWAY_API_KEY": "mock-gateway-key",
+				},
+				HomeDir: t.TempDir(), Version: "test",
+			}
+			if test.tpufKey != "" {
+				opts.Env["TURBOPUFFER_API_KEY"] = test.tpufKey
+			}
+			source := fakeInstallSource(t)
+			args := append([]string{"install", "--source", source, "--store", "luxir", "--profile", "indexing", "--yes"}, test.args...)
+			stdout, stderr, code := runCLIWithOptions(t, opts, args)
+			if code != ExitOK {
+				t.Fatalf("mock install exited %d", code)
+			}
+			commands, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{" apply ", "installer_enable_network_policy=true", "system_node_instance_type=m7i.xlarge", "helm upgrade --install", "values-indexing.yaml", "rollout status"} {
+				if !strings.Contains(string(commands), want) {
+					t.Errorf("command log missing %q", want)
+				}
+			}
+			values, err := os.ReadFile(valuesPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{
+				"kind: luxir", "mode: keys", "name: worker", "apiKey: mock-gateway-key",
+				"registry.example/layer-gateway-luxir:preview", "registry.example/luxir:preview",
+				"storageClassName: gp3", "kubernetes.io/arch: amd64",
+			} {
+				if !strings.Contains(string(values), want) {
+					t.Error("generated Luxir Helm values are incomplete")
+				}
+			}
+			if strings.Contains(string(values), "turbopuffer") || strings.Contains(string(values), "credential:") {
+				t.Error("Luxir values include upstream Turbopuffer configuration")
+			}
+			for _, secret := range []string{"mock-flag-key", "mock-env-key", "mock-gateway-key", "mock-dashboard-password"} {
+				if strings.Contains(stdout+stderr+string(commands), secret) {
+					t.Error("credential appeared in command output")
+				}
+			}
+		})
 	}
 }

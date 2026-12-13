@@ -1,0 +1,22 @@
+#cloud-config
+package_update: true
+packages: [curl, ca-certificates, gnupg]
+write_files:
+  - path: /usr/local/sbin/layer-ops-bootstrap
+    permissions: '0700'
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+      # No credential values belong in this script or cloud-init logs.
+      curl -fsSL https://aka.ms/InstallAzureCLIDeb -o /tmp/install-azure-cli
+      bash /tmp/install-azure-cli
+      az aks install-cli --install-location /usr/local/bin/kubectl
+      curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 -o /tmp/install-helm
+      bash /tmp/install-helm
+      curl -fsSL '${access_url}' -o /run/layer-access-bootstrap
+      echo '${access_sha256}  /run/layer-access-bootstrap' | sha256sum --check --status
+      # Hook must suppress credential output and remove temporary secret material.
+      bash /run/layer-access-bootstrap
+      rm -f /run/layer-access-bootstrap
+runcmd:
+  - [/usr/local/sbin/layer-ops-bootstrap]

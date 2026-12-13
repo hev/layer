@@ -1,0 +1,7 @@
+name                 = "layer-byoc"
+location             = "eastus2"
+storage_account_name = "replacewithuniquename"
+ssh_public_key       = "replace with customer public SSH key"
+access_bootstrap_url  = "https://ops.example.com/layer-access.sh"
+# Replace with SHA256 of the reviewed, customer-owned bootstrap script.
+access_bootstrap_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
