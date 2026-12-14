@@ -6,6 +6,12 @@ Layer Community Edition runs the retrieval gateway on your laptop in front of
 your turbopuffer account. You'll need a turbopuffer API key, Docker with
 Compose, Git, and `curl`. No Layer account or license key is required.
 
+See [Agent skills](skills/README.md) for installation and the
+[store capability matrix](skills/hevlayer-search-app/store-capabilities.md)
+before choosing query features. Send queries to the gateway for ranking,
+fusion and facet counts. If it returns `422 UnsupportedByStore`, choose a
+supported query or store instead of rescoring a partial page in the app.
+
 ## Start
 
 Replace `tpuf_...` with your turbopuffer API key. The gateway reads it at
