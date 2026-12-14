@@ -1062,6 +1062,24 @@ spec:
                 - msgraph
                 - provider
                 type: object
+              git:
+                nullable: true
+                properties:
+                  repository:
+                    description: GitHub owner/repository. Branches and pins are selected by a Pipeline.
+                    type: string
+                  tokenSecretRef:
+                    description: Optional same-namespace Secret containing a read-only GitHub token under `token`.
+                    nullable: true
+                    properties:
+                      name:
+                        type: string
+                    required:
+                    - name
+                    type: object
+                required:
+                - repository
+                type: object
               huggingface:
                 nullable: true
                 properties:
@@ -1086,7 +1104,7 @@ spec:
               kind:
                 description: |-
                   Warehouse source kind. `databricks` and `iceberg` remain reserved;
-                  `snowflake`, `huggingface`, `rss`, `youtube`, `rest`, and `clouddrive` are admitted
+                  `snowflake`, `huggingface`, `rss`, `youtube`, `rest`, `git` and `clouddrive` are admitted
                   and reconciled.
                 enum:
                 - snowflake
@@ -1094,13 +1112,14 @@ spec:
                 - rss
                 - youtube
                 - rest
+                - git
                 - clouddrive
                 - databricks
                 - iceberg
                 type: string
                 x-kubernetes-validations:
-                - message: spec.kind is reserved but not implemented; v1 supports snowflake, huggingface, rss, youtube, rest, and clouddrive
-                  rule: self in ['snowflake', 'huggingface', 'rss', 'youtube', 'rest', 'clouddrive']
+                - message: spec.kind is reserved but not implemented; v1 supports snowflake, huggingface, rss, youtube, rest, git and clouddrive
+                  rule: self in ['snowflake', 'huggingface', 'rss', 'youtube', 'rest', 'git', 'clouddrive']
               rest:
                 nullable: true
                 properties:

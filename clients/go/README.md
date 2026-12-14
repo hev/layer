@@ -101,6 +101,8 @@ and pipeline/scan/warm-cache helper methods.
 - `PauseUdf`
 - `PromoteUdfCandidate`
 - `ProvisionWorkIdentityWorkspace`
+- `PublishGitRevisions`
+- `PublishGitSnapshot`
 - `PutBlob`
 - `PutPipelineDocumentChunks`
 - `PutPipelineDocumentRows`
@@ -119,6 +121,7 @@ and pipeline/scan/warm-cache helper methods.
 - `ResumeUdf`
 - `RevokeKey`
 - `ScanSourceRows`
+- `SearchGit`
 - `SearchNamespace`
 - `SetDocumentsStage`
 - `UpdateTurbopufferNamespaceMetadata`

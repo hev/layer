@@ -199,6 +199,33 @@ pub struct ObjectStoreClient {
 }
 
 impl ObjectStoreClient {
+    async fn get_versioned(
+        &self,
+        key: &str,
+        max_bytes: u64,
+    ) -> Result<Option<WitnessObject>, S3Error> {
+        let result = match self.store.get(&self.path(key)?).await {
+            Ok(result) => result,
+            Err(object_store::Error::NotFound { .. }) => return Ok(None),
+            Err(error) => return Err(store_error(error)),
+        };
+        if result.meta.size > max_bytes {
+            return Err(S3Error(
+                "conditional object missing/big content length".into(),
+            ));
+        }
+        // GCS compares generations on conditional writes. Witness callers
+        // treat the returned etag as an opaque compare-and-swap token.
+        let etag = match self.location.backend {
+            Backend::Gcs => &result.meta.version,
+            _ => &result.meta.e_tag,
+        }
+        .clone()
+        .ok_or_else(|| S3Error("conditional object lacks version token".into()))?;
+        let bytes = result.bytes().await.map_err(store_error)?.to_vec();
+        Ok(Some(WitnessObject { bytes, etag }))
+    }
+
     /// Build from the environment: `OBJECT_STORE_URL`, else the legacy
     /// variables in `legacy`. `Ok(None)` means no object store is configured.
     pub fn from_env(legacy: LegacyEnv) -> Result<Option<Self>, S3Error> {
@@ -534,6 +561,18 @@ fn store_error(error: object_store::Error) -> S3Error {
 
 #[async_trait]
 impl S3Client for ObjectStoreClient {
+    async fn conditional_get(&self, key: &str) -> Result<Option<WitnessObject>, S3Error> {
+        self.get_versioned(key, 64 * 1024 * 1024).await
+    }
+    async fn conditional_cas(
+        &self,
+        key: &str,
+        expected: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, S3Error> {
+        self.witness_cas(key, expected, bytes).await
+    }
+
     async fn put(&self, key: &str, body: Vec<u8>) -> Result<(), S3Error> {
         self.store
             .put(&self.path(key)?, PutPayload::from(body))
@@ -669,24 +708,7 @@ impl S3Client for ObjectStoreClient {
 #[async_trait]
 impl WitnessObjectStore for ObjectStoreClient {
     async fn witness_get(&self, key: &str) -> Result<Option<WitnessObject>, S3Error> {
-        let result = match self.store.get(&self.path(key)?).await {
-            Ok(result) => result,
-            Err(object_store::Error::NotFound { .. }) => return Ok(None),
-            Err(error) => return Err(store_error(error)),
-        };
-        if result.meta.size > WITNESS_MAX_BYTES {
-            return Err(S3Error("witness object missing/big content length".into()));
-        }
-        // GCS compares generations on conditional writes. Witness callers
-        // treat the returned etag as an opaque compare-and-swap token.
-        let etag = match self.location.backend {
-            Backend::Gcs => &result.meta.version,
-            _ => &result.meta.e_tag,
-        }
-        .clone()
-        .ok_or_else(|| S3Error("witness object lacks version token".into()))?;
-        let bytes = result.bytes().await.map_err(store_error)?.to_vec();
-        Ok(Some(WitnessObject { bytes, etag }))
+        self.get_versioned(key, WITNESS_MAX_BYTES).await
     }
 
     async fn witness_cas(

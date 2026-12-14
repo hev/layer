@@ -8,6 +8,46 @@ import (
 	"testing"
 )
 
+func TestGitWireTypes(t *testing.T) {
+    server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+        var body map[string]interface{}
+        if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+            t.Error(err)
+            return
+        }
+        if r.Method != http.MethodPost || body["version"] != float64(1) {
+            t.Error("Git wire requires POST and a numeric version")
+        }
+        w.Header().Set("Content-Type", "application/json")
+        switch r.URL.Path {
+        case "/v2/git/snapshots", "/v2/git/revisions":
+            if body["complete"] != true {
+                t.Error("Git publication requires a boolean completeness flag")
+            }
+            _ = json.NewEncoder(w).Encode(map[string]interface{}{"version": 1, "generation": 3, "accepted_files": 0})
+        case "/v2/git/search":
+            _ = json.NewEncoder(w).Encode(map[string]interface{}{"version": 1, "results": []GitSearchHit{}, "versions_complete": false})
+        default:
+            t.Error("unexpected Git route")
+        }
+    }))
+    defer server.Close()
+    client := NewClient(WithBaseURL(server.URL))
+    ctx := context.Background()
+    snapshot, err := client.PublishGitSnapshot(ctx, &GitSnapshotRequest{Version: 1, Complete: true, Files: []GitFile{}})
+    if err != nil || snapshot.Version != 1 || snapshot.Generation != 3 {
+        t.Fatalf("unexpected Git snapshot response: %#v %v", snapshot, err)
+    }
+    revisions, err := client.PublishGitRevisions(ctx, &GitRevisionSet{Version: 1, Complete: true, Revisions: []GitRevision{}})
+    if err != nil || revisions.Version != 1 || revisions.AcceptedFiles != 0 {
+        t.Fatalf("unexpected Git revisions response: %#v %v", revisions, err)
+    }
+    search, err := client.SearchGit(ctx, &GitSearchRequest{Version: 1, Query: "fixture"})
+    if err != nil || search.Version != 1 || search.VersionsComplete {
+        t.Fatalf("unexpected Git search response: %#v %v", search, err)
+    }
+}
+
 func TestLatestRelationTypedContract(t *testing.T) {
     server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) {
         if r.Method != http.MethodPost || r.URL.Path != "/v2/namespaces/ns/aggregate" {t.Fatalf("unexpected route: %s %s",r.Method,r.URL.Path)}

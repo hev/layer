@@ -1862,6 +1862,110 @@ type WarehouseSecretRef struct {
 	Name string `json:"name"`
 }
 
+type GitContext struct {
+	WorkspaceID string `json:"workspace_id"`
+	RepoID string `json:"repo_id"`
+	HostID string `json:"host_id"`
+	WorktreeID string `json:"worktree_id"`
+}
+
+type GitFile struct {
+	Path string `json:"path"`
+	ContentHash string `json:"content_hash"`
+	Content string `json:"content"`
+	Dirty bool `json:"dirty"`
+}
+
+type GitSnapshotRequest struct {
+	Version int64 `json:"version"`
+	Context GitContext `json:"context"`
+	Generation int64 `json:"generation"`
+	BaseSha string `json:"base_sha"`
+	Branch string `json:"branch,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	ObservedAt int64 `json:"observed_at"`
+	ExpiresAt int64 `json:"expires_at"`
+	Complete bool `json:"complete"`
+	RefKind string `json:"ref_kind,omitempty"`
+	Withdraw bool `json:"withdraw,omitempty"`
+	Files []GitFile `json:"files"`
+}
+
+type GitRevision struct {
+	Branch string `json:"branch,omitempty"`
+	BaseSha string `json:"base_sha"`
+	Files []GitFile `json:"files"`
+}
+
+type GitRevisionSet struct {
+	Version int64 `json:"version"`
+	Namespace string `json:"namespace"`
+	Context GitContext `json:"context"`
+	Generation int64 `json:"generation"`
+	ObservedAt int64 `json:"observed_at"`
+	ExpiresAt int64 `json:"expires_at"`
+	Complete bool `json:"complete"`
+	Revisions []GitRevision `json:"revisions"`
+}
+
+type GitSnapshotResponse struct {
+	Version int64 `json:"version"`
+	Generation int64 `json:"generation"`
+	AcceptedFiles int64 `json:"accepted_files"`
+}
+
+type GitSearchRequest struct {
+	Version int64 `json:"version"`
+	Context GitContext `json:"context"`
+	Query string `json:"query"`
+	Scope string `json:"scope,omitempty"`
+	Mode string `json:"mode,omitempty"`
+	TopK int64 `json:"top_k,omitempty"`
+	Branch string `json:"branch,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	History bool `json:"history,omitempty"`
+	PathPrefix string `json:"path_prefix,omitempty"`
+	RepoID string `json:"repo_id,omitempty"`
+	HostID string `json:"host_id,omitempty"`
+	WorktreeID string `json:"worktree_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+}
+
+type GitVersion struct {
+	Path string `json:"path"`
+	WorkspaceID string `json:"workspace_id"`
+	RepoID string `json:"repo_id"`
+	HostID string `json:"host_id"`
+	WorktreeID string `json:"worktree_id"`
+	BaseSha string `json:"base_sha"`
+	Branch *string `json:"branch"`
+	SessionID *string `json:"session_id"`
+	Dirty bool `json:"dirty"`
+	ObservedAt int64 `json:"observed_at"`
+	Availability string `json:"availability"`
+	RefKind string `json:"ref_kind"`
+}
+
+type GitSearchHit struct {
+	Score float64 `json:"score"`
+	Path string `json:"path"`
+	Symbol *string `json:"symbol"`
+	StartLine int64 `json:"start_line"`
+	EndLine int64 `json:"end_line"`
+	Content string `json:"content"`
+	Versions []GitVersion `json:"versions"`
+}
+
+type GitSearchResponse struct {
+	Version int64 `json:"version"`
+	Results []GitSearchHit `json:"results"`
+	VersionsComplete bool `json:"versions_complete"`
+}
+
+type GitError struct {
+	Error string `json:"error"`
+}
+
 type WarehousePool struct {
 	Size int64 `json:"size"`
 	Timeout string `json:"timeout"`

@@ -3027,6 +3027,30 @@ struct MetricsS3Client {
 
 #[async_trait]
 impl S3Client for MetricsS3Client {
+    async fn conditional_get(
+        &self,
+        key: &str,
+    ) -> Result<Option<vectorstore_core::s3::WitnessObject>, S3Error> {
+        let start = Instant::now();
+        let result = self.inner.conditional_get(key).await;
+        self.metrics
+            .observe_s3_op("get", s3_status(&result), elapsed(start));
+        result
+    }
+
+    async fn conditional_cas(
+        &self,
+        key: &str,
+        expected: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, S3Error> {
+        let start = Instant::now();
+        let result = self.inner.conditional_cas(key, expected, bytes).await;
+        self.metrics
+            .observe_s3_op("put", s3_status(&result), elapsed(start));
+        result
+    }
+
     async fn put(&self, key: &str, body: Vec<u8>) -> Result<(), S3Error> {
         let start = Instant::now();
         let result = self.inner.put(key, body).await;

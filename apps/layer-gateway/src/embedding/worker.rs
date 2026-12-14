@@ -10,6 +10,8 @@ use super::{
     EmbeddingBatch, EmbeddingError, EmbeddingModality, EmbeddingProvider, EmbeddingRequest,
 };
 
+pub(crate) const RETRY_AFTER_SECS: u16 = 5;
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkerEmbedder {
@@ -120,13 +122,16 @@ fn entries_from_rules(rules: &Value) -> Result<Vec<WorkerEmbedder>, EmbeddingErr
 
 impl WorkerEmbedder {
     pub fn validate_inputs(&self, texts: &[String]) -> Result<(), EmbeddingError> {
+        texts
+            .iter()
+            .try_for_each(|text| self.validate_input_bytes(text.len()))
+    }
+
+    pub(crate) fn validate_input_bytes(&self, longest: usize) -> Result<(), EmbeddingError> {
         // OpenAI's protocol has no tokenizer endpoint. Use a conservative
         // UTF-8 byte budget with two special tokens, never a chars/4 estimate.
         // The container must also reject, never truncate, overlength inputs.
-        if texts
-            .iter()
-            .any(|text| text.len().saturating_add(2) as u64 > self.max_input_tokens)
-        {
+        if longest.saturating_add(2) as u64 > self.max_input_tokens {
             return Err(EmbeddingError::Validation(format!("prepared input exceeds embedder maxInputTokens {} (conservative UTF-8 byte budget including two special tokens)", self.max_input_tokens)));
         }
         Ok(())
@@ -317,6 +322,25 @@ fn validate_response(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_budget_includes_utf8_instruction_and_two_special_tokens() {
+        let worker = WorkerEmbedder {
+            name: "qwen3-embed-4b".into(),
+            model: "Qwen/Qwen3-Embedding-4B".into(),
+            dims: 2560,
+            max_input_tokens: 32768,
+            endpoint: String::new(),
+            image_digest: None,
+            ready: false,
+        };
+        let prefix = "Instruct: Résumé\nQuery: ";
+        let text = format!("{prefix}{}", "x".repeat(32766 - prefix.len()));
+        assert!(worker.validate_inputs(std::slice::from_ref(&text)).is_ok());
+        assert!(worker
+            .validate_inputs(&["short".into(), format!("{text}x")])
+            .is_err());
+    }
 
     #[cfg(feature = "pro")]
     #[tokio::test]

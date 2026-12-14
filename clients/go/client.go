@@ -2513,6 +2513,42 @@ func (client *Client) ProvisionWorkIdentityWorkspaceWithPerf(ctx context.Context
 }
 
 
+func (client *Client) PublishGitRevisions(ctx context.Context, body *GitRevisionSet, options ...RequestOption) (*GitSnapshotResponse, error) {
+	out := GitSnapshotResponse{}
+	if _, err := client.request(ctx, "POST", "/v2/git/revisions", url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) PublishGitRevisionsWithPerf(ctx context.Context, body *GitRevisionSet, options ...RequestOption) (*LayerResponse[GitSnapshotResponse], error) {
+	out := GitSnapshotResponse{}
+	perf, err := client.request(ctx, "POST", "/v2/git/revisions", url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GitSnapshotResponse]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) PublishGitSnapshot(ctx context.Context, body *GitSnapshotRequest, options ...RequestOption) (*GitSnapshotResponse, error) {
+	out := GitSnapshotResponse{}
+	if _, err := client.request(ctx, "POST", "/v2/git/snapshots", url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) PublishGitSnapshotWithPerf(ctx context.Context, body *GitSnapshotRequest, options ...RequestOption) (*LayerResponse[GitSnapshotResponse], error) {
+	out := GitSnapshotResponse{}
+	perf, err := client.request(ctx, "POST", "/v2/git/snapshots", url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GitSnapshotResponse]{Data: out, Perf: *perf}, nil
+}
+
+
 func (client *Client) PutBlob(ctx context.Context, namespace string, body []byte, params *PutBlobParams, options ...RequestOption) (*BlobPutResponse, error) {
 	query, err := params.query()
 	if err != nil {
@@ -2900,6 +2936,24 @@ func (client *Client) ScanSourceRowsWithPerf(ctx context.Context, namespace stri
 		return nil, err
 	}
 	return &LayerResponse[ProjectedSourceResponse]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) SearchGit(ctx context.Context, body *GitSearchRequest, options ...RequestOption) (*GitSearchResponse, error) {
+	out := GitSearchResponse{}
+	if _, err := client.request(ctx, "POST", "/v2/git/search", url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) SearchGitWithPerf(ctx context.Context, body *GitSearchRequest, options ...RequestOption) (*LayerResponse[GitSearchResponse], error) {
+	out := GitSearchResponse{}
+	perf, err := client.request(ctx, "POST", "/v2/git/search", url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GitSearchResponse]{Data: out, Perf: *perf}, nil
 }
 
 

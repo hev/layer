@@ -1283,7 +1283,7 @@ fn map_worker_error(error: EmbeddingError, attribute: &str) -> AppError {
         EmbeddingError::Unavailable(message) => AppError::RetryableUpstream {
             status: StatusCode::SERVICE_UNAVAILABLE,
             message,
-            retry_after: Some("5".into()),
+            retry_after: Some(crate::embedding::worker::RETRY_AFTER_SECS.to_string()),
         },
         error => map_embedding_provider_error(error, attribute),
     }

@@ -32,6 +32,20 @@ pub const STAGED_UPLOAD_NOT_CONFIGURED: &str =
 
 #[async_trait]
 pub trait S3Client: Send + Sync {
+    /// Atomic Git-index promotion requires versioned reads and compare-and-swap.
+    /// Unsupported adapters fail closed rather than emulate CAS with PUT.
+    async fn conditional_get(&self, _key: &str) -> Result<Option<WitnessObject>, S3Error> {
+        Err(S3Error("conditional object reads unsupported".into()))
+    }
+    async fn conditional_cas(
+        &self,
+        _key: &str,
+        _expected: Option<&str>,
+        _bytes: Vec<u8>,
+    ) -> Result<bool, S3Error> {
+        Err(S3Error("conditional object writes unsupported".into()))
+    }
+
     /// Put an object, replacing any existing object at the same key.
     async fn put(&self, key: &str, body: Vec<u8>) -> Result<(), S3Error>;
 
@@ -186,6 +200,18 @@ impl MockS3Client {
 
 #[async_trait]
 impl S3Client for MockS3Client {
+    async fn conditional_get(&self, key: &str) -> Result<Option<WitnessObject>, S3Error> {
+        self.witness_get(key).await
+    }
+    async fn conditional_cas(
+        &self,
+        key: &str,
+        expected: Option<&str>,
+        bytes: Vec<u8>,
+    ) -> Result<bool, S3Error> {
+        self.witness_cas(key, expected, bytes).await
+    }
+
     async fn put(&self, key: &str, body: Vec<u8>) -> Result<(), S3Error> {
         self.store.write().await.insert(key.to_string(), body);
         Ok(())
