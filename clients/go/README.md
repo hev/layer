@@ -21,6 +21,7 @@ and pipeline/scan/warm-cache helper methods.
 - `CompareUdfCandidate`
 - `CompleteBlobUpload`
 - `CompleteUdfItems`
+- `ConnectGraph`
 - `CopyNamespace`
 - `CreateArchiveExport`
 - `CreateArchiveRestore`
@@ -31,6 +32,7 @@ and pipeline/scan/warm-cache helper methods.
 - `CreateSnapshot`
 - `CreateUdf`
 - `CreateUdfCandidate`
+- `DeleteGraphLink`
 - `DeleteKey`
 - `DeleteNamespace`
 - `DeletePipeline`
@@ -39,6 +41,7 @@ and pipeline/scan/warm-cache helper methods.
 - `DiscardUdfCandidate`
 - `DiscoverUdf`
 - `EvaluateTurbopufferRecall`
+- `ExpandGraph`
 - `ExplainTurbopufferQuery`
 - `ExportBundle`
 - `FailUdfItems`
@@ -104,6 +107,8 @@ and pipeline/scan/warm-cache helper methods.
 - `PublishGitRevisions`
 - `PublishGitSnapshot`
 - `PutBlob`
+- `PutGraph`
+- `PutGraphLink`
 - `PutPipelineDocumentChunks`
 - `PutPipelineDocumentRows`
 - `PutPipelineDocumentVectors`
@@ -118,10 +123,12 @@ and pipeline/scan/warm-cache helper methods.
 - `QueryNamespace`
 - `QueryTurbopufferNamespace`
 - `ResetFailedUdf`
+- `ResolveGraphReference`
 - `ResumeUdf`
 - `RevokeKey`
 - `ScanSourceRows`
 - `SearchGit`
+- `SearchGraph`
 - `SearchNamespace`
 - `SetDocumentsStage`
 - `UpdateTurbopufferNamespaceMetadata`

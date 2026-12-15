@@ -885,6 +885,24 @@ func (client *Client) CompleteUdfItemsWithPerf(ctx context.Context, udfID string
 }
 
 
+func (client *Client) ConnectGraph(ctx context.Context, namespace string, graph string, body *GraphQuery, options ...RequestOption) (*GraphResult, error) {
+	out := GraphResult{}
+	if _, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/connect", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) ConnectGraphWithPerf(ctx context.Context, namespace string, graph string, body *GraphQuery, options ...RequestOption) (*LayerResponse[GraphResult], error) {
+	out := GraphResult{}
+	perf, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/connect", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GraphResult]{Data: out, Perf: *perf}, nil
+}
+
+
 func (client *Client) CopyNamespace(ctx context.Context, namespace string, body *TurbopufferCopyFromRequest, options ...RequestOption) (*TurbopufferWriteResponse, error) {
 	out := TurbopufferWriteResponse{}
 	if _, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s", url.PathEscape(namespace)), func() url.Values {
@@ -1073,6 +1091,24 @@ func (client *Client) CreateUdfCandidateWithPerf(ctx context.Context, udfID stri
 }
 
 
+func (client *Client) DeleteGraphLink(ctx context.Context, namespace string, graph string, link string, options ...RequestOption) (*GraphDeleteResult, error) {
+	out := GraphDeleteResult{}
+	if _, err := client.request(ctx, "DELETE", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/links/%s", url.PathEscape(namespace), url.PathEscape(graph), url.PathEscape(link)), url.Values{}, nil, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) DeleteGraphLinkWithPerf(ctx context.Context, namespace string, graph string, link string, options ...RequestOption) (*LayerResponse[GraphDeleteResult], error) {
+	out := GraphDeleteResult{}
+	perf, err := client.request(ctx, "DELETE", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/links/%s", url.PathEscape(namespace), url.PathEscape(graph), url.PathEscape(link)), url.Values{}, nil, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GraphDeleteResult]{Data: out, Perf: *perf}, nil
+}
+
+
 func (client *Client) DeleteKey(ctx context.Context, keyID string, options ...RequestOption) (*StatusResponse, error) {
 	out := StatusResponse{}
 	if _, err := client.request(ctx, "DELETE", fmt.Sprintf("/v2/keys/%s", url.PathEscape(keyID)), url.Values{}, nil, &out, options...); err != nil {
@@ -1214,6 +1250,24 @@ func (client *Client) EvaluateTurbopufferRecallWithPerf(ctx context.Context, nam
 		return nil, err
 	}
 	return &LayerResponse[TurbopufferRecallResponse]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) ExpandGraph(ctx context.Context, namespace string, graph string, body *GraphExpandRequest, options ...RequestOption) (*GraphResult, error) {
+	out := GraphResult{}
+	if _, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/expand", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) ExpandGraphWithPerf(ctx context.Context, namespace string, graph string, body *GraphExpandRequest, options ...RequestOption) (*LayerResponse[GraphResult], error) {
+	out := GraphResult{}
+	perf, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/expand", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GraphResult]{Data: out, Perf: *perf}, nil
 }
 
 
@@ -2575,6 +2629,42 @@ func (client *Client) PutBlobWithPerf(ctx context.Context, namespace string, bod
 }
 
 
+func (client *Client) PutGraph(ctx context.Context, namespace string, graph string, body *GraphConfig, options ...RequestOption) (*GraphConfig, error) {
+	out := GraphConfig{}
+	if _, err := client.request(ctx, "PUT", fmt.Sprintf("/v2/namespaces/%s/graphs/%s", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) PutGraphWithPerf(ctx context.Context, namespace string, graph string, body *GraphConfig, options ...RequestOption) (*LayerResponse[GraphConfig], error) {
+	out := GraphConfig{}
+	perf, err := client.request(ctx, "PUT", fmt.Sprintf("/v2/namespaces/%s/graphs/%s", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GraphConfig]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) PutGraphLink(ctx context.Context, namespace string, graph string, link string, body *GraphLink, options ...RequestOption) (*GraphCitedLink, error) {
+	out := GraphCitedLink{}
+	if _, err := client.request(ctx, "PUT", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/links/%s", url.PathEscape(namespace), url.PathEscape(graph), url.PathEscape(link)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) PutGraphLinkWithPerf(ctx context.Context, namespace string, graph string, link string, body *GraphLink, options ...RequestOption) (*LayerResponse[GraphCitedLink], error) {
+	out := GraphCitedLink{}
+	perf, err := client.request(ctx, "PUT", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/links/%s", url.PathEscape(namespace), url.PathEscape(graph), url.PathEscape(link)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GraphCitedLink]{Data: out, Perf: *perf}, nil
+}
+
+
 func (client *Client) PutPipelineDocumentChunks(ctx context.Context, pipelineID string, docID string, body *PutChunksRequest, options ...RequestOption) (*StageDocumentResponse, error) {
 	out := StageDocumentResponse{}
 	if _, err := client.request(ctx, "PUT", fmt.Sprintf("/v2/pipelines/%s/documents/%s", url.PathEscape(pipelineID), url.PathEscape(docID)), url.Values{}, body, &out, options...); err != nil {
@@ -2885,6 +2975,24 @@ func (client *Client) ResetFailedUdfWithPerf(ctx context.Context, udfID string, 
 }
 
 
+func (client *Client) ResolveGraphReference(ctx context.Context, namespace string, graph string, body *GraphReferenceRequest, options ...RequestOption) (*GraphDocumentRef, error) {
+	out := GraphDocumentRef{}
+	if _, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/references", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) ResolveGraphReferenceWithPerf(ctx context.Context, namespace string, graph string, body *GraphReferenceRequest, options ...RequestOption) (*LayerResponse[GraphDocumentRef], error) {
+	out := GraphDocumentRef{}
+	perf, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/references", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GraphDocumentRef]{Data: out, Perf: *perf}, nil
+}
+
+
 func (client *Client) ResumeUdf(ctx context.Context, udfID string, options ...RequestOption) (*Udf, error) {
 	out := Udf{}
 	if _, err := client.request(ctx, "POST", fmt.Sprintf("/v2/udfs/%s/resume", url.PathEscape(udfID)), url.Values{}, nil, &out, options...); err != nil {
@@ -2954,6 +3062,24 @@ func (client *Client) SearchGitWithPerf(ctx context.Context, body *GitSearchRequ
 		return nil, err
 	}
 	return &LayerResponse[GitSearchResponse]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) SearchGraph(ctx context.Context, namespace string, graph string, body *GraphExpandRequest, options ...RequestOption) (*GraphResult, error) {
+	out := GraphResult{}
+	if _, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/search", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) SearchGraphWithPerf(ctx context.Context, namespace string, graph string, body *GraphExpandRequest, options ...RequestOption) (*LayerResponse[GraphResult], error) {
+	out := GraphResult{}
+	perf, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s/graphs/%s/search", url.PathEscape(namespace), url.PathEscape(graph)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[GraphResult]{Data: out, Perf: *perf}, nil
 }
 
 

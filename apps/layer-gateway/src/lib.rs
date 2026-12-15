@@ -1065,6 +1065,7 @@ pub fn build_router_with_mcp(state: Arc<AppState>, mcp: Option<Arc<mcp::McpRegis
             );
     }
 
+
     #[cfg(feature = "pro")]
     if state.agentic_enabled {
         router = router.route("/v2/agents/{name}/query", post(routes::agents::query_agent));

@@ -2,6 +2,76 @@ package hevlayer
 
 type JSONValue = interface{}
 
+type GraphConfig struct {
+	Namespaces []string `json:"namespaces"`
+}
+
+type GraphReferenceRequest struct {
+	Namespace string `json:"namespace"`
+	ID string `json:"id"`
+}
+
+type GraphDocumentRef struct {
+	Namespace string `json:"namespace"`
+	ID string `json:"id"`
+	Revision string `json:"revision"`
+}
+
+type GraphLink struct {
+	From GraphDocumentRef `json:"from"`
+	To GraphDocumentRef `json:"to"`
+	Kind string `json:"kind"`
+	Provenance []GraphDocumentRef `json:"provenance"`
+}
+
+type GraphCitedLink struct {
+	ID string `json:"id"`
+	From GraphDocumentRef `json:"from"`
+	To GraphDocumentRef `json:"to"`
+	Kind string `json:"kind"`
+	Provenance []GraphDocumentRef `json:"provenance"`
+}
+
+type GraphDeleteResult struct {
+	Deleted bool `json:"deleted"`
+}
+
+type GraphLimits struct {
+	Depth int64 `json:"depth"`
+	Fanout int64 `json:"fanout"`
+	Work int64 `json:"work"`
+	Output int64 `json:"output"`
+}
+
+type GraphFederatedSeed struct {
+	Namespace string `json:"$namespace"`
+	ID string `json:"id"`
+}
+
+type GraphExpandRequest struct {
+	Seeds []GraphDocumentRef `json:"seeds,omitempty"`
+	SeedIds []GraphReferenceRequest `json:"seed_ids,omitempty"`
+	FederatedRows []GraphFederatedSeed `json:"federated_rows,omitempty"`
+	Limits GraphLimits `json:"limits"`
+}
+
+type GraphQuery struct {
+	Seeds []GraphDocumentRef `json:"seeds,omitempty"`
+	Target GraphDocumentRef `json:"target"`
+	SeedIds []GraphReferenceRequest `json:"seed_ids,omitempty"`
+	FederatedRows []GraphFederatedSeed `json:"federated_rows,omitempty"`
+	Limits GraphLimits `json:"limits"`
+}
+
+type GraphCitedPath struct {
+	Vertices []GraphDocumentRef `json:"vertices"`
+	Links []GraphCitedLink `json:"links"`
+}
+
+type GraphResult struct {
+	Paths []GraphCitedPath `json:"paths"`
+}
+
 type WorkIdentityWorkspace struct {
 	WorkspaceID string `json:"workspace_id"`
 	Label string `json:"label"`
