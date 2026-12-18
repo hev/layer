@@ -9,6 +9,18 @@ The generated client also exposes the Python SDK parity surface: Turbopuffer
 client aliases, search-history query metadata headers, per-call perf wrappers,
 and pipeline/scan/warm-cache helper methods.
 
+## Dense vectors
+
+Upserts automatically encode dense `vector` values and fields with `ann: true` or
+an ANN object in the inline schema as standard base64 of little-endian float32.
+This applies to rows and columns. Vector arrays, patches and existing strings
+are not base64 encoded. Use `EncodeVector(values)` to encode explicitly.
+
+Queries return numeric arrays by default. With `vector_encoding: "base64"`,
+decode each returned string using the wire dtype (`f32` by default, or pass
+`"f16"` or `"i8"` as the second argument).
+Pass `[]float32`, `[]float64` or `[]any` of numbers. `DecodeVector(data, "")` returns ([]float32, error).
+
 ## Generated Operations
 
 - `ActivateRecordVersion`

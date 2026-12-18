@@ -3219,7 +3219,7 @@ func (client *Client) WarmCacheWithPerf(ctx context.Context, namespace string, p
 
 func (client *Client) WriteNamespace(ctx context.Context, namespace string, body TurbopufferWriteRequest, options ...RequestOption) (*TurbopufferWriteResponse, error) {
 	out := TurbopufferWriteResponse{}
-	if _, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s", url.PathEscape(namespace)), url.Values{}, body, &out, options...); err != nil {
+	if _, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s", url.PathEscape(namespace)), url.Values{}, prepareWrite(body), &out, options...); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -3227,7 +3227,7 @@ func (client *Client) WriteNamespace(ctx context.Context, namespace string, body
 
 func (client *Client) WriteNamespaceWithPerf(ctx context.Context, namespace string, body TurbopufferWriteRequest, options ...RequestOption) (*LayerResponse[TurbopufferWriteResponse], error) {
 	out := TurbopufferWriteResponse{}
-	perf, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s", url.PathEscape(namespace)), url.Values{}, body, &out, options...)
+	perf, err := client.request(ctx, "POST", fmt.Sprintf("/v2/namespaces/%s", url.PathEscape(namespace)), url.Values{}, prepareWrite(body), &out, options...)
 	if err != nil {
 		return nil, err
 	}
