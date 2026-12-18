@@ -32,3 +32,5 @@ percent-encoding = "2"
 hmac = "0.12"
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "net", "rt"] }
+
+[build-dependencies]
