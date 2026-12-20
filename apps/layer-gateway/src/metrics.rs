@@ -2141,6 +2141,7 @@ struct MetricsTurbopufferClient {
 
 #[async_trait]
 impl TurbopufferClient for MetricsTurbopufferClient {
+
     fn supports_projected_source_rows(&self, namespace: &str) -> bool {
         self.inner.supports_projected_source_rows(namespace)
     }

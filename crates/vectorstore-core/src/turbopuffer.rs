@@ -332,6 +332,7 @@ fn any_unindexed_bytes_nonzero(value: &Value) -> bool {
 
 #[async_trait]
 pub trait TurbopufferClient: Send + Sync {
+
     /// Adapters that must see the complete wire request before gateway parsing
     /// (including unknown options and numeric IDs) opt out of portable writes
     /// and parsed single queries. Gateway-owned hybrid orchestration still uses legs.
@@ -879,6 +880,7 @@ impl RoutingTurbopufferClient {
 
 #[async_trait]
 impl TurbopufferClient for RoutingTurbopufferClient {
+
     fn supports_projected_source_rows(&self, namespace: &str) -> bool {
         self.client_for_namespace(Some(namespace))
             .is_ok_and(|client| client.supports_projected_source_rows(namespace))
