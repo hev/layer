@@ -2,6 +2,159 @@ package hevlayer
 
 type JSONValue = interface{}
 
+type LuxirCollectionName string
+
+type CollectionList struct {
+	Collections []string `json:"collections"`
+}
+
+type CollectionSchema struct {
+	Fields map[string]CollectionField `json:"fields,omitempty"`
+	Templates map[string]CollectionField `json:"templates,omitempty"`
+	StoredResources map[string]map[string]interface{} `json:"stored_resources,omitempty"`
+}
+
+type CollectionField map[string]interface{}
+
+type CreateCollectionRequest struct {
+	Name LuxirCollectionName `json:"name"`
+	Schema *CollectionSchema `json:"schema,omitempty"`
+	WaitForReplicas CollectionReplicaRequirement `json:"wait_for_replicas,omitempty"`
+	WaitForReplicasTimeoutMs int64 `json:"wait_for_replicas_timeout_ms,omitempty"`
+}
+
+type CreateCollectionResponse struct {
+	Name string `json:"name"`
+	Commit string `json:"commit"`
+	Replicas CollectionReplicaResult `json:"replicas,omitempty"`
+}
+
+type DeleteCollectionRequest struct {
+	Name LuxirCollectionName `json:"name"`
+}
+
+type DeleteCollectionResponse struct {
+	Name string `json:"name"`
+}
+
+type UpdateCollectionSchemaResponse struct {
+	Schema CollectionSchema `json:"schema"`
+	Commit string `json:"commit"`
+	Replicas CollectionReplicaResult `json:"replicas,omitempty"`
+}
+
+type CollectionReplicaRequirement interface{}
+
+type CollectionReplicaResult struct {
+	Wanted int64 `json:"wanted,omitempty"`
+	Serving int64 `json:"serving,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
+}
+
+type UpdateCollectionRequest struct {
+	RequestID string `json:"request_id,omitempty"`
+	Docs []CollectionDocument `json:"docs,omitempty"`
+	DeleteIds []string `json:"delete_ids,omitempty"`
+	Commit *CollectionCommit `json:"commit,omitempty"`
+	FieldMap map[string]string `json:"field_map,omitempty"`
+	AllowDups bool `json:"allow_dups,omitempty"`
+	AllOrNone bool `json:"all_or_none,omitempty"`
+	ReturnIds bool `json:"return_ids,omitempty"`
+	DropUnmapped bool `json:"drop_unmapped,omitempty"`
+}
+
+type CollectionDocument map[string]interface{}
+
+type CollectionCommit struct {
+	CommitWithinMs int64 `json:"commit_within_ms,omitempty"`
+	BuildAuxIndexes []string `json:"build_aux_indexes,omitempty"`
+	WaitForMerges bool `json:"wait_for_merges,omitempty"`
+	MaxSegments int64 `json:"max_segments,omitempty"`
+	WaitForReplicas CollectionReplicaRequirement `json:"wait_for_replicas,omitempty"`
+	WaitForReplicasTimeoutMs int64 `json:"wait_for_replicas_timeout_ms,omitempty"`
+}
+
+type UpdateCollectionResponse struct {
+	Status string `json:"status"`
+	RequestID string `json:"request_id,omitempty"`
+	UpdateVersion int64 `json:"update_version,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Replicas CollectionReplicaResult `json:"replicas,omitempty"`
+	Ids []string `json:"ids,omitempty"`
+	Errors []CollectionDocumentError `json:"errors,omitempty"`
+	TotalErrors int64 `json:"total_errors,omitempty"`
+	Error CollectionError `json:"error,omitempty"`
+}
+
+type CollectionError struct {
+	Kind string `json:"kind,omitempty"`
+	Code string `json:"code,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+type CollectionDocumentError struct {
+	Index int64 `json:"index,omitempty"`
+	ID string `json:"id,omitempty"`
+	Error CollectionError `json:"error,omitempty"`
+}
+
+type SearchCollectionRequest struct {
+	Query CollectionQuery `json:"query,omitempty"`
+	Filter []CollectionQuery `json:"filter,omitempty"`
+	Fields []string `json:"fields,omitempty"`
+	Limit *int64 `json:"limit,omitempty"`
+	Offset int64 `json:"offset,omitempty"`
+	CountLimit int64 `json:"count_limit,omitempty"`
+	Sort interface{} `json:"sort,omitempty"`
+	BatchSize int64 `json:"batch_size,omitempty"`
+	GetScores bool `json:"get_scores,omitempty"`
+	MinScore *float64 `json:"min_score,omitempty"`
+	DocumentFormat string `json:"document_format,omitempty"`
+	Ops map[string]interface{} `json:"ops,omitempty"`
+	Collapse map[string]interface{} `json:"collapse,omitempty"`
+	Diversify map[string]interface{} `json:"diversify,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	FreshnessMs int64 `json:"freshness_ms,omitempty"`
+	MinCommit string `json:"min_commit,omitempty"`
+	MinCommitTimeoutMs int64 `json:"min_commit_timeout_ms,omitempty"`
+	TimeZone string `json:"time_zone,omitempty"`
+	Flags []string `json:"flags,omitempty"`
+	Profile bool `json:"profile,omitempty"`
+	MaxParallel int64 `json:"max_parallel,omitempty"`
+}
+
+type CollectionQuery interface{}
+
+type CollectionSearchBatch struct {
+	Commit string `json:"commit,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
+	Docs []CollectionDocument `json:"docs,omitempty"`
+	Columns map[string]interface{} `json:"columns,omitempty"`
+	RowCount int64 `json:"row_count,omitempty"`
+	Offset int64 `json:"offset,omitempty"`
+	Found interface{} `json:"found,omitempty"`
+	FoundGte bool `json:"found_gte,omitempty"`
+	Ops map[string]interface{} `json:"ops,omitempty"`
+	More bool `json:"more,omitempty"`
+	Error CollectionError `json:"error,omitempty"`
+}
+
+type CollectionStatsResponse struct {
+	Collections []CollectionStatsEntry `json:"collections"`
+	Totals CollectionStatsTotals `json:"totals"`
+	DurationSeconds float64 `json:"duration_seconds,omitempty"`
+}
+
+type CollectionStatsEntry struct {
+	Name string `json:"name"`
+	Tenant string `json:"tenant,omitempty"`
+	SchemaGen int64 `json:"schema_gen,omitempty"`
+	Totals CollectionStatsTotals `json:"totals,omitempty"`
+	Shards []map[string]interface{} `json:"shards,omitempty"`
+}
+
+type CollectionStatsTotals map[string]int64
+
 type GraphConfig struct {
 	Namespaces []string `json:"namespaces"`
 }

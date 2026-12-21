@@ -39,11 +39,13 @@ Pass `[]float32`, `[]float64` or `[]any` of numbers. `DecodeVector(data, "")` re
 - `CreateArchiveRestore`
 - `CreateBlobUpload`
 - `CreateCheckpoint`
+- `CreateCollection`
 - `CreatePipeline`
 - `CreateScan`
 - `CreateSnapshot`
 - `CreateUdf`
 - `CreateUdfCandidate`
+- `DeleteCollection`
 - `DeleteGraphLink`
 - `DeleteKey`
 - `DeleteNamespace`
@@ -63,6 +65,8 @@ Pass `[]float32`, `[]float64` or `[]any` of numbers. `DecodeVector(data, "")` re
 - `GetArchiveRun`
 - `GetBlob`
 - `GetCheckpoint`
+- `GetCollectionSchema`
+- `GetCollectionStats`
 - `GetCostRateCard`
 - `GetCostSnapshot`
 - `GetCostTimeseries`
@@ -95,6 +99,7 @@ Pass `[]float32`, `[]float64` or `[]any` of numbers. `DecodeVector(data, "")` re
 - `InitNamespace`
 - `ListCheckpoints`
 - `ListClickstream`
+- `ListCollections`
 - `ListKeys`
 - `ListMetricsCatalog`
 - `ListNamespaceHistory`
@@ -139,10 +144,13 @@ Pass `[]float32`, `[]float64` or `[]any` of numbers. `DecodeVector(data, "")` re
 - `ResumeUdf`
 - `RevokeKey`
 - `ScanSourceRows`
+- `SearchCollection`
 - `SearchGit`
 - `SearchGraph`
 - `SearchNamespace`
 - `SetDocumentsStage`
+- `UpdateCollection`
+- `UpdateCollectionSchema`
 - `UpdateTurbopufferNamespaceMetadata`
 - `UpdateTurbopufferNamespaceSchema`
 - `UpsertUdf`

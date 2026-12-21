@@ -8,6 +8,48 @@ import (
 	"testing"
 )
 
+func TestCollectionRequests(t *testing.T) {
+    mux := http.NewServeMux()
+    mux.HandleFunc("/collections/products/_update", func(w http.ResponseWriter, r *http.Request) {
+        var body map[string]json.RawMessage
+        if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" ||
+            json.NewDecoder(r.Body).Decode(&body) != nil {
+            t.Error("expected a JSON collection update")
+        }
+        if string(body["docs"]) != `[{"id":"one"}]` || string(body["delete_ids"]) != `["old"]` ||
+            string(body["commit"]) != "{}" {
+            t.Errorf("unexpected update body: %s", body)
+        }
+        _, _ = w.Write([]byte(`{"status":"ok","commit":"test:2"}`))
+    })
+    mux.HandleFunc("/collections/products/_search", func(w http.ResponseWriter, r *http.Request) {
+        var body map[string]json.RawMessage
+        if r.Method != "POST" || r.Header.Get("Accept") != "application/json" ||
+            json.NewDecoder(r.Body).Decode(&body) != nil || string(body["limit"]) != "0" {
+            t.Errorf("unexpected search: %s %s %s", r.Method, r.Header, body)
+        }
+        _, _ = w.Write([]byte(`[{"found":1},{"found":2}]`))
+    })
+    server := httptest.NewServer(mux)
+    defer server.Close()
+    client := NewClient(WithBaseURL(server.URL))
+    ctx := context.Background()
+    update, err := client.UpdateCollection(ctx, "products", &UpdateCollectionRequest{
+        Docs: []CollectionDocument{{"id": "one"}}, DeleteIds: []string{"old"}, Commit: &CollectionCommit{},
+    })
+    if err != nil || update.Status != "ok" {
+        t.Fatalf("update = %v, %v", update, err)
+    }
+    limit := int64(0)
+    result, err := client.SearchCollectionWithPerf(ctx, "products", &SearchCollectionRequest{Limit: &limit})
+    if err != nil {
+        t.Fatal(err)
+    }
+    if batches, ok := result.Data.([]interface{}); !ok || len(batches) != 2 {
+        t.Fatalf("search result = %#v", result.Data)
+    }
+}
+
 func TestGitWireTypes(t *testing.T) {
     server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
         var body map[string]interface{}

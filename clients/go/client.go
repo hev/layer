@@ -1001,6 +1001,24 @@ func (client *Client) CreateCheckpointWithPerf(ctx context.Context, namespace st
 }
 
 
+func (client *Client) CreateCollection(ctx context.Context, body *CreateCollectionRequest, options ...RequestOption) (*CreateCollectionResponse, error) {
+	out := CreateCollectionResponse{}
+	if _, err := client.request(ctx, "POST", "/collections/_create", url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) CreateCollectionWithPerf(ctx context.Context, body *CreateCollectionRequest, options ...RequestOption) (*LayerResponse[CreateCollectionResponse], error) {
+	out := CreateCollectionResponse{}
+	perf, err := client.request(ctx, "POST", "/collections/_create", url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[CreateCollectionResponse]{Data: out, Perf: *perf}, nil
+}
+
+
 func (client *Client) CreatePipeline(ctx context.Context, body *CreatePipelineRequest, options ...RequestOption) (*Pipeline, error) {
 	out := Pipeline{}
 	if _, err := client.request(ctx, "POST", "/v2/pipelines", url.Values{}, body, &out, options...); err != nil {
@@ -1088,6 +1106,24 @@ func (client *Client) CreateUdfCandidateWithPerf(ctx context.Context, udfID stri
 		return nil, err
 	}
 	return &LayerResponse[GetUdfResponse]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) DeleteCollection(ctx context.Context, body *DeleteCollectionRequest, options ...RequestOption) (*DeleteCollectionResponse, error) {
+	out := DeleteCollectionResponse{}
+	if _, err := client.request(ctx, "POST", "/collections/_delete", url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) DeleteCollectionWithPerf(ctx context.Context, body *DeleteCollectionRequest, options ...RequestOption) (*LayerResponse[DeleteCollectionResponse], error) {
+	out := DeleteCollectionResponse{}
+	perf, err := client.request(ctx, "POST", "/collections/_delete", url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[DeleteCollectionResponse]{Data: out, Perf: *perf}, nil
 }
 
 
@@ -1438,6 +1474,42 @@ func (client *Client) GetCheckpointWithPerf(ctx context.Context, namespace strin
 		return nil, err
 	}
 	return &LayerResponse[Checkpoint]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) GetCollectionSchema(ctx context.Context, collection string, options ...RequestOption) (*CollectionSchema, error) {
+	out := CollectionSchema{}
+	if _, err := client.request(ctx, "GET", fmt.Sprintf("/collections/%s/_schema", url.PathEscape(collection)), url.Values{}, nil, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) GetCollectionSchemaWithPerf(ctx context.Context, collection string, options ...RequestOption) (*LayerResponse[CollectionSchema], error) {
+	out := CollectionSchema{}
+	perf, err := client.request(ctx, "GET", fmt.Sprintf("/collections/%s/_schema", url.PathEscape(collection)), url.Values{}, nil, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[CollectionSchema]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) GetCollectionStats(ctx context.Context, collection string, options ...RequestOption) (*CollectionStatsResponse, error) {
+	out := CollectionStatsResponse{}
+	if _, err := client.request(ctx, "GET", fmt.Sprintf("/collections/%s/_stats", url.PathEscape(collection)), url.Values{}, nil, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) GetCollectionStatsWithPerf(ctx context.Context, collection string, options ...RequestOption) (*LayerResponse[CollectionStatsResponse], error) {
+	out := CollectionStatsResponse{}
+	perf, err := client.request(ctx, "GET", fmt.Sprintf("/collections/%s/_stats", url.PathEscape(collection)), url.Values{}, nil, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[CollectionStatsResponse]{Data: out, Perf: *perf}, nil
 }
 
 
@@ -2114,6 +2186,24 @@ func (client *Client) ListClickstreamWithPerf(ctx context.Context, namespace str
 		return nil, err
 	}
 	return &LayerResponse[ClickstreamListResponse]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) ListCollections(ctx context.Context, options ...RequestOption) (*CollectionList, error) {
+	out := CollectionList{}
+	if _, err := client.request(ctx, "GET", "/collections", url.Values{}, nil, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) ListCollectionsWithPerf(ctx context.Context, options ...RequestOption) (*LayerResponse[CollectionList], error) {
+	out := CollectionList{}
+	perf, err := client.request(ctx, "GET", "/collections", url.Values{}, nil, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[CollectionList]{Data: out, Perf: *perf}, nil
 }
 
 
@@ -3047,6 +3137,26 @@ func (client *Client) ScanSourceRowsWithPerf(ctx context.Context, namespace stri
 }
 
 
+func (client *Client) SearchCollection(ctx context.Context, collection string, body *SearchCollectionRequest, options ...RequestOption) (interface{}, error) {
+	options = append([]RequestOption{func(o *requestOptions) { o.headers.Set("Accept", "application/json") }}, options...)
+	var out interface{}
+	if _, err := client.request(ctx, "POST", fmt.Sprintf("/collections/%s/_search", url.PathEscape(collection)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (client *Client) SearchCollectionWithPerf(ctx context.Context, collection string, body *SearchCollectionRequest, options ...RequestOption) (*LayerResponse[interface{}], error) {
+	options = append([]RequestOption{func(o *requestOptions) { o.headers.Set("Accept", "application/json") }}, options...)
+	var out interface{}
+	perf, err := client.request(ctx, "POST", fmt.Sprintf("/collections/%s/_search", url.PathEscape(collection)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[interface{}]{Data: out, Perf: *perf}, nil
+}
+
+
 func (client *Client) SearchGit(ctx context.Context, body *GitSearchRequest, options ...RequestOption) (*GitSearchResponse, error) {
 	out := GitSearchResponse{}
 	if _, err := client.request(ctx, "POST", "/v2/git/search", url.Values{}, body, &out, options...); err != nil {
@@ -3116,6 +3226,42 @@ func (client *Client) SetDocumentsStageWithPerf(ctx context.Context, pipelineID 
 		return nil, err
 	}
 	return &LayerResponse[DocumentsStageResponse]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) UpdateCollection(ctx context.Context, collection string, body *UpdateCollectionRequest, options ...RequestOption) (*UpdateCollectionResponse, error) {
+	out := UpdateCollectionResponse{}
+	if _, err := client.request(ctx, "POST", fmt.Sprintf("/collections/%s/_update", url.PathEscape(collection)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) UpdateCollectionWithPerf(ctx context.Context, collection string, body *UpdateCollectionRequest, options ...RequestOption) (*LayerResponse[UpdateCollectionResponse], error) {
+	out := UpdateCollectionResponse{}
+	perf, err := client.request(ctx, "POST", fmt.Sprintf("/collections/%s/_update", url.PathEscape(collection)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[UpdateCollectionResponse]{Data: out, Perf: *perf}, nil
+}
+
+
+func (client *Client) UpdateCollectionSchema(ctx context.Context, collection string, body *CollectionSchema, options ...RequestOption) (*UpdateCollectionSchemaResponse, error) {
+	out := UpdateCollectionSchemaResponse{}
+	if _, err := client.request(ctx, "POST", fmt.Sprintf("/collections/%s/_schema", url.PathEscape(collection)), url.Values{}, body, &out, options...); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (client *Client) UpdateCollectionSchemaWithPerf(ctx context.Context, collection string, body *CollectionSchema, options ...RequestOption) (*LayerResponse[UpdateCollectionSchemaResponse], error) {
+	out := UpdateCollectionSchemaResponse{}
+	perf, err := client.request(ctx, "POST", fmt.Sprintf("/collections/%s/_schema", url.PathEscape(collection)), url.Values{}, body, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[UpdateCollectionSchemaResponse]{Data: out, Perf: *perf}, nil
 }
 
 
