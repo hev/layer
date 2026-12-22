@@ -29,7 +29,7 @@ variable "system_vm_size" {
 }
 
 variable "layer_nvme_pool_enabled" {
-  description = "Add the layersys pool for Luxir and Aerospike: 1x Standard_L8as_v3 with local NVMe."
+  description = "Add the layersys pool for Luxir: 1x Standard_L8as_v3 with local NVMe."
   type        = bool
   default     = true
 }

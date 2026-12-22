@@ -1,6 +1,6 @@
 apiVersion: v2
 name: layer
-description: Layer gateway for turbopuffer-compatible APIs and document cache
+description: Layer gateway for turbopuffer-compatible APIs
 version: 0.1.0
 appVersion: "0.1.0"
 type: application

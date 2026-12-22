@@ -370,18 +370,6 @@ spec:
             {{- end }}
             - name: LAYER_DRAIN_MARKER_PATH
               value: {{ .Values.gateway.drain.markerPath | quote }}
-            {{- if .Values.documentCache.enabled }}
-            - name: AEROSPIKE_HOSTS
-              value: "{{ include "layer.fullname" . }}-document-cache:{{ .Values.documentCache.port }}"
-            - name: AEROSPIKE_NAMESPACE
-              value: {{ .Values.documentCache.namespace | quote }}
-            - name: AEROSPIKE_SET_PREFIX
-              value: {{ .Values.documentCache.setPrefix | quote }}
-            {{- if .Values.documentCache.clusterName }}
-            - name: AEROSPIKE_CLUSTER_NAME
-              value: {{ .Values.documentCache.clusterName | quote }}
-            {{- end }}
-            {{- end }}
             - name: LAYER_SHARD_COUNT
               value: {{ .Values.gateway.shardCount | quote }}
             - name: LAYER_FEDERATED_QUERY_MAX_NAMESPACES

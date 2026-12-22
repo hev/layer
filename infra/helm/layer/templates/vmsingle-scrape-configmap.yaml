@@ -30,26 +30,6 @@ data:
               {{- end }}
         metrics_path: /metrics
 
-      {{- if and .Values.documentCache.enabled .Values.documentCache.metrics.enabled }}
-      # Aerospike prometheus exporter sidecar. The keep filter drops anything
-      # outside the allowlist before the rename, and the second rule strips
-      # the upstream `aerospike_` prefix so the cache lives in the same
-      # `layer_*` metric namespace as the gateway.
-      - job_name: layer-document-cache
-        static_configs:
-          - targets:
-              - "{{ include "layer.fullname" . }}-document-cache:{{ .Values.documentCache.metrics.port }}"
-        metrics_path: /metrics
-        metric_relabel_configs:
-          - source_labels: [__name__]
-            action: keep
-            regex: "{{ join "|" .Values.documentCache.metrics.allowlist }}"
-          - source_labels: [__name__]
-            regex: "aerospike_(.+)"
-            replacement: "layer_document_cache_$1"
-            target_label: __name__
-      {{- end }}
-
       # Pods opting into scraping via the standard Prometheus annotation.
       # Worker pods following the documented layer.hev.dev label convention
       # can set prometheus.io/scrape=true to surface their metrics; the

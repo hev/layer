@@ -59,16 +59,6 @@ search:
   image: example/search:test
 metrics:
   embedded: false
-documentCache:
-  nodeRole: document-cache
-  storage:
-    pvc:
-      enabled: true
-      storageClass: gp3
-  karpenter:
-    enabled: true
-    clusterName: c
-    instanceProfile: p
 workerKarpenter:
   enabled: true
   clusterName: c

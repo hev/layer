@@ -1,0 +1,46 @@
+# Customer Azure BYOC baseline. install-byoc.sh fills images, identity and domain.
+# Requires AKS app routing, cert-manager and a configured ClusterIssuer.
+cloud: azure
+azure:
+  localNvme:
+    enabled: false
+localStorage:
+  enabled: false
+gateway:
+  telemetry:
+    enabled: false
+  queue:
+    persistence:
+      type: pvc
+      storageClassName: managed-csi-premium
+      size: 16Gi
+dashboard:
+  enabled: false
+operator:
+  enabled: true
+vectorStore:
+  name: luxir-default
+  kind: luxir
+  endpoint:
+    url: ""
+    region: azure
+  credential:
+    apiKey: ""
+  inboundAuth:
+    mode: keys
+luxir:
+  enabled: true
+  persistence:
+    storageClassName: managed-csi-premium
+    size: 128Gi
+  networkPolicy:
+    enabled: true
+metrics:
+  storage:
+    type: pvc
+    storageClassName: managed-csi-premium
+    size: 16Gi
+ingress:
+  enabled: true
+workerKarpenter:
+  enabled: false

@@ -1,7 +1,7 @@
 {{- if .Values.priorityClasses.create }}
 # Keeps platform pods ahead of colocated tenant workloads under node disk or
 # memory pressure (GH #92). The gateway is the single write path and outranks
-# everything; the document cache is ephemeral and sits at the lower platform
+# everything; platform services sit at the lower platform
 # tier with the operator, dashboard, and metrics.
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
@@ -21,5 +21,5 @@ metadata:
     {{- include "layer.labels" . | nindent 4 }}
 value: {{ .Values.priorityClasses.platform.value | int }}
 globalDefault: false
-description: "Layer platform pods (ephemeral document cache, operator, dashboard, metrics). Above tenant default, below the gateway."
+description: "Layer platform pods (operator, dashboard, metrics). Above tenant default, below the gateway."
 {{- end }}

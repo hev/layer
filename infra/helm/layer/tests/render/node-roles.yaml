@@ -17,8 +17,6 @@ gateway:
         nodeRole: queue-role
 operator:
   nodeRole: operator-role
-documentCache:
-  nodeRole: cache-role
 dashboard:
   nodeRole: dashboard-role
 metrics:

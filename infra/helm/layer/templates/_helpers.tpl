@@ -81,7 +81,7 @@ calling the gateway.
 
 {{/*
 Node selector for a layer.hev.dev/node-role pool ("system",
-"document-cache", …). Terraform labels the pools (node-groups.tf);
+"nvme", …). Terraform labels the pools (node-groups.tf);
 templates call this with (dict "root" $ "role" "<role>"). cloud: azure adds
 the local-nvme readyLabel for the roles whose NVMe the DaemonSet mounts.
 */}}

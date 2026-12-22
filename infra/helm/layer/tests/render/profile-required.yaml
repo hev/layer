@@ -2,7 +2,3 @@
 # Layered after aws-minimum.yaml and each profile by helm-aws-render-diff.sh.
 gateway:
   image: example/layer-gateway:test
-documentCache:
-  karpenter:
-    clusterName: c
-    instanceProfile: p

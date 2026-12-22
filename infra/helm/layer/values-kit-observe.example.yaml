@@ -17,9 +17,6 @@ gateway:
         prefixes: []
         epoch: kit-observe-v1
         incarnation: kit-observe-v1
-        aerospikeHosts: example-aerospike:3000
-        aerospikeNamespace: observe
-        aerospikeSet: kit-observe
         retainedBytes: 6400000
         maxMutations: 16000
         admissionTimeoutMs: 100

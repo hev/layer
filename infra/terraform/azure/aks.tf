@@ -27,8 +27,7 @@ resource "azurerm_role_assignment" "aks_network" {
 #
 # Worker pools are not agent pools: Node Auto Provisioning (Karpenter for
 # Azure) runs them from the chart's AKSNodeClass/NodePool pairs (worker-cpu on
-# Standard_D4as_v7, worker-gpu on Standard_NC4as_T4_v3, document-cache on
-# Standard_L8as_v3), all scaling to zero. NAP's own default NodePools are
+# Standard_D4as_v7, worker-gpu on Standard_NC4as_T4_v3), all scaling to zero. NAP's own default NodePools are
 # disabled so nothing is provisioned outside those pools.
 resource "azapi_resource" "aks" {
   type      = "Microsoft.ContainerService/managedClusters@${var.aks_api_version}"
@@ -58,7 +57,7 @@ resource "azapi_resource" "aks" {
       securityProfile         = { workloadIdentity = { enabled = true } }
       ingressProfile          = { webAppRouting = { enabled = true } }
       nodeProvisioningProfile = { mode = "Auto", defaultNodePools = "None" }
-      # KEDA scales operator-created workers and the document cache.
+      # KEDA scales operator-created workers.
       workloadAutoScalerProfile = { keda = { enabled = true } }
       autoUpgradeProfile = {
         upgradeChannel       = "patch"

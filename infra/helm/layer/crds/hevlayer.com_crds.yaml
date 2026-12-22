@@ -269,9 +269,6 @@ spec:
     - jsonPath: .status.poolCount
       name: Pools
       type: integer
-    - jsonPath: .status.documentCache.nodes
-      name: CacheNodes
-      type: string
     name: v1alpha1
     schema:
       openAPIV3Schema:
@@ -311,44 +308,6 @@ spec:
                   - name
                   type: object
                 type: array
-              documentCache:
-                nullable: true
-                properties:
-                  capGiB:
-                    format: uint64
-                    minimum: 0.0
-                    type: integer
-                  replicationFactor:
-                    format: int32
-                    type: integer
-                  scaling:
-                    properties:
-                      mode:
-                        default: autoscale
-                        enum:
-                        - autoscale
-                        - fixed
-                        type: string
-                      nodes:
-                        properties:
-                          max:
-                            format: int32
-                            type: integer
-                          min:
-                            format: int32
-                            type: integer
-                        required:
-                        - max
-                        - min
-                        type: object
-                    required:
-                    - nodes
-                    type: object
-                required:
-                - capGiB
-                - replicationFactor
-                - scaling
-                type: object
               embedders:
                 default: []
                 items:
@@ -493,13 +452,6 @@ spec:
                   - type
                   type: object
                 type: array
-              documentCache:
-                nullable: true
-                properties:
-                  nodes:
-                    nullable: true
-                    type: string
-                type: object
               embedders:
                 default: []
                 items:

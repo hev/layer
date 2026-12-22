@@ -1,4 +1,4 @@
-# layer-prod, as scripts/deploy-layer.sh installs it (DOCUMENT_CACHE_KARPENTER=0),
+# layer-prod, as scripts/deploy-layer.sh installs it,
 # with placeholder secrets and ARNs. Used by scripts/helm-aws-render-diff.sh to
 # prove the cloud: azure work leaves the AWS render byte-for-byte unchanged.
 gateway:
@@ -27,13 +27,6 @@ s3:
   bucket: layer-prod-bucket
 ingress:
   enabled: true
-documentCache:
-  enabled: true
-  keda:
-    enabled: true
-  nodeRole: nvme
-  karpenter:
-    enabled: false
 workerKarpenter:
   enabled: true
   clusterName: layer-prod
