@@ -32,7 +32,7 @@ jobs:
           docker run -d --name gateway -p 8080:8080 \
             -e TURBOPUFFER_API_KEY -e LAYER_TELEMETRY=off \
             -e AWS_EC2_METADATA_DISABLED=true \
-            hevlayer/layer-gateway:0.8.0
+            hevlayer/layer-gateway:0.9.0
           for _ in $(seq 1 60); do
             if curl --fail --silent http://localhost:8080/health; then exit 0; fi
             sleep 2
