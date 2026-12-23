@@ -121,3 +121,64 @@ Design source: Managed BYOC memo, board #92 (2026-12-10). Docs reviewed:
 `infra/helm/layer/values-azure.yaml`, `docs/runbooks/layer-azure.md` and
 `infra/terraform/azure/storage.tf`. See also
 [Azure explicit outbound connectivity](https://learn.microsoft.com/en-us/azure/virtual-network/ip-services/default-outbound-access).
+
+## Teleport Azure join
+
+The reviewed `scripts/teleport-azure-join.sh` uses Teleport CE **18.6.4**, with
+HTTPS-only downloads (including redirects) and release-sidecar SHA256 checking.
+It supports amd64 and arm64. The rule name is public metadata, not a static join
+secret. Teleport obtains short-lived Azure identity proof from IMDS at runtime;
+no bearer token, private key, OAuth secret or Azure credential enters Terraform
+or cloud-init. Runtime Teleport identity keys are kept on the VM's disk.
+
+1. Set up the [AWS Teleport control plane](../teleport-aws/README.md) and its
+   DNS-only TLS endpoint. On that host, copy `examples/azure-join-token.yaml`,
+   set the exact subscription and bootstrap resource group and register it with
+   `tctl create -f azure-join-token.yaml`. It must use `join_method: azure`,
+   `roles: [Node]` and the customer's subscription/RG allow rule. The bootstrap's
+   VM and user-assigned identity share that RG. Never substitute a bearer token.
+2. Review the hook, then publish its exact bytes at a customer-controlled HTTPS
+   URL without credentials, query or signed URL. Compute the pinned digest:
+
+   ```sh
+   sha256sum infra/terraform/azure-byoc-bootstrap/scripts/teleport-azure-join.sh
+   ```
+
+   Set `access_bootstrap_url` to that URL and `access_bootstrap_sha256` to the
+   printed lowercase digest. Pin `teleport_proxy = "teleport.example.com:443"`
+   and `teleport_token_name = "customer-a-azure"` in the customer tfvars. These
+   validated non-secret values become `TELEPORT_PROXY` and `TELEPORT_TOKEN_NAME`
+   in root-owned `/etc/teleport-azure.conf`. Terraform also writes the jump
+   identity's public client ID as `TELEPORT_AZURE_CLIENT_ID`. The hook reads this
+   config and uses `join_params.azure.client_id`; no extra identity read grants
+   or manual secret distribution are needed. Other access hooks may leave the
+   Teleport inputs empty; this hook fails closed if they are empty/invalid.
+3. After customer-controlled provisioning, check cloud-init and `teleport`
+   systemd service logs on the VM through customer recovery tooling. The hook
+   enables only SSH, with a loopback listener and `purpose: cluster-ops`,
+   `cloud: azure` labels. Auth and Proxy services are disabled. It opens the
+   reverse tunnel outbound to the proxy on **443**; keep all NSG ingress denied.
+   Outbound access also needs DNS, Ubuntu packages, Teleport releases, Azure IMDS
+   and Microsoft identity/certificate endpoints documented in the
+   [Azure join guide](https://goteleport.com/docs/enroll-resources/agents/azure/).
+4. On an authorized workstation, `tsh login --proxy=teleport.example.com --auth=github`,
+   `tsh ls`, then `tsh ssh layerops@<jump-node-name>`. Map the GitHub team to a
+   reviewed Teleport role permitting `layerops` on these labels; joining alone
+   grants no human access. Confirm a test session and recording in Teleport.
+   Actual cloud enrollment and SSH require customer acceptance; offline tests
+   cannot establish that connectivity or identity allow rules are correct.
+
+## Lean jump-host cost
+
+The default is [`Standard_B2ts_v2` (1 GiB RAM)](https://learn.microsoft.com/azure/virtual-machines/sizes/general-purpose/bsv2-series); choose `Standard_B2ls_v2` when
+4 GiB RAM is needed for the CLI/tooling workload. Confirm SKU availability and
+sizing in the customer region. Deallocate the jump VM through the Azure portal
+when idle to stop compute billing; merely shutting down the guest is insufficient.
+Deallocation interrupts Teleport access; an authorized customer must start the VM
+through the portal before operators reconnect. Disk, NAT Gateway, public IP and
+storage charges continue while deallocated.
+
+The `nat_gateway_id` output lets Phase 2 AKS subnets in the same VNet share the
+existing NAT Gateway through their subnet association rather than buying a second
+one. Review AKS outbound type, routing, region/VNet constraints and SNAT capacity
+before sharing; this module does not create or configure AKS subnets.

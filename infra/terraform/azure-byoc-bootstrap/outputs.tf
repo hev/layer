@@ -20,3 +20,8 @@ output "next_step_helm_command" {
   description = "After customer configures AKS, workload identity, secrets, and customer-values.yaml; run from the repository root."
   value       = "helm upgrade --install layer infra/helm/layer/ --namespace layer --create-namespace -f infra/helm/layer/values-azure.yaml -f customer-values.yaml --set azure.storageAccountName=${azurerm_storage_account.data.name} --set objectStore.url=az://${azurerm_storage_container.data.name}"
 }
+
+output "nat_gateway_id" {
+  description = "Reuse for Phase 2 AKS subnet egress in this VNet; avoid a second NAT Gateway."
+  value       = azurerm_nat_gateway.ops.id
+}

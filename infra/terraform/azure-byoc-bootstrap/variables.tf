@@ -32,7 +32,7 @@ variable "ssh_public_key" {
 variable "vm_size" {
   description = "Small Ubuntu jump host size."
   type        = string
-  default     = "Standard_B2s"
+  default     = "Standard_B2ts_v2"
 }
 variable "access_bootstrap_url" {
   description = "Customer-owned HTTPS script with NO embedded credentials or signed query. Installs an outbound overlay and fetches enrollment credentials at runtime."
@@ -62,4 +62,23 @@ variable "tags" {
   description = "Customer resource tags."
   type        = map(string)
   default     = {}
+}
+
+variable "teleport_proxy" {
+  description = "Non-secret public Teleport endpoint, pinned by customer; empty for other hooks."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.teleport_proxy == "" || can(regex("^[a-zA-Z0-9.-]+:443$", var.teleport_proxy))
+    error_message = "Use hostname:443."
+  }
+}
+variable "teleport_token_name" {
+  description = "Non-secret Azure join rule name, never a static bearer token."
+  type        = string
+  default     = ""
+  validation {
+    condition     = var.teleport_token_name == "" || can(regex("^[a-zA-Z0-9_-]+$", var.teleport_token_name))
+    error_message = "Use letters, digits, underscores and hyphens."
+  }
 }

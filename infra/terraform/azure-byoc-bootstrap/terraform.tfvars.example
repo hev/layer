@@ -5,3 +5,6 @@ ssh_public_key       = "replace with customer public SSH key"
 access_bootstrap_url  = "https://ops.example.com/layer-access.sh"
 # Replace with SHA256 of the reviewed, customer-owned bootstrap script.
 access_bootstrap_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+# Public config for the Azure join hook (not a static token).
+teleport_proxy      = "teleport.example.com:443"
+teleport_token_name = "customer-a-azure"

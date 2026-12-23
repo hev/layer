@@ -2,6 +2,12 @@
 package_update: true
 packages: [curl, ca-certificates, gnupg]
 write_files:
+  - path: /etc/teleport-azure.conf
+    permissions: '0600'
+    content: |
+      TELEPORT_PROXY='${teleport_proxy}'
+      TELEPORT_TOKEN_NAME='${teleport_token_name}'
+      TELEPORT_AZURE_CLIENT_ID='${teleport_client_id}'
   - path: /usr/local/sbin/layer-ops-bootstrap
     permissions: '0700'
     content: |

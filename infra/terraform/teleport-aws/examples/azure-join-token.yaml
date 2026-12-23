@@ -1,0 +1,11 @@
+kind: token
+version: v2
+metadata:
+  name: customer-a-azure
+spec:
+  roles: [Node]
+  join_method: azure
+  azure:
+    allow:
+      - subscription: 00000000-0000-0000-0000-000000000000
+        resource_groups: [customer-a-ops]

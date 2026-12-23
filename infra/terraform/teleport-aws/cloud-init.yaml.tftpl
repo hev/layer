@@ -1,0 +1,73 @@
+#cloud-config
+package_update: true
+packages: [curl, ca-certificates, unzip]
+write_files:
+  - path: /etc/teleport.yaml
+    permissions: '0600'
+    content: |
+      version: v3
+      teleport:
+        data_dir: /var/lib/teleport
+        storage:
+          type: sqlite
+          audit_events_uri: ["file:///var/lib/teleport/log"]
+          audit_sessions_uri: "s3://${bucket}/sessions?region=${region}"
+      auth_service:
+        enabled: true
+        listen_addr: 127.0.0.1:3025
+        cluster_name: ${hostname}
+        proxy_listener_mode: multiplex
+        session_recording: node-sync
+      proxy_service:
+        enabled: true
+        web_listen_addr: 0.0.0.0:443
+        public_addr: "${hostname}:443"
+        acme:
+          enabled: yes
+          email: ${acme_email}
+      ssh_service:
+        enabled: false
+  - path: /etc/systemd/system/teleport.service
+    content: |
+      [Unit]
+      Description=Teleport CE
+      After=network-online.target
+      Wants=network-online.target
+      [Service]
+      ExecStart=/usr/local/bin/teleport start --config=/etc/teleport.yaml
+      Restart=on-failure
+      LimitNOFILE=524288
+      [Install]
+      WantedBy=multi-user.target
+  - path: /etc/systemd/system/teleport-audit-archive.service
+    content: |
+      [Unit]
+      Description=Archive local Teleport audit events to private S3
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/bin/aws s3 sync /var/lib/teleport/log/ s3://${bucket}/audit/ --region ${region} --exclude * --include *.log --only-show-errors
+  - path: /etc/systemd/system/teleport-audit-archive.timer
+    content: |
+      [Unit]
+      Description=Archive Teleport audit events every minute
+      [Timer]
+      OnBootSec=2min
+      OnUnitActiveSec=1min
+      [Install]
+      WantedBy=timers.target
+runcmd:
+  - |
+    set -eu
+    work=$(mktemp -d /var/tmp/teleport-install.XXXXXX)
+    trap 'rm -rf "$work"' EXIT
+    cd "$work"
+    curl --proto '=https' --proto-redir '=https' -fsSL https://cdn.teleport.dev/teleport-v18.6.4-linux-arm64-bin.tar.gz -o teleport.tar.gz
+    curl --proto '=https' --proto-redir '=https' -fsSL https://cdn.teleport.dev/teleport-v18.6.4-linux-arm64-bin.tar.gz.sha256 -o teleport.sha256
+    echo "$(cut -d ' ' -f1 teleport.sha256)  teleport.tar.gz" | sha256sum -c -
+    tar -xzf teleport.tar.gz
+    ./teleport/install
+    curl --proto '=https' --proto-redir '=https' -fsSL https://awscli.amazonaws.com/awscli-exe-linux-aarch64-2.22.35.zip -o awscliv2.zip
+    unzip -q awscliv2.zip
+    ./aws/install
+    systemctl daemon-reload
+    systemctl enable --now teleport teleport-audit-archive.timer

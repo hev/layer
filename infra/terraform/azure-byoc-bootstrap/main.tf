@@ -167,8 +167,11 @@ resource "azurerm_linux_virtual_machine" "jump" {
     version   = "latest"
   }
   custom_data = base64encode(templatefile("${path.module}/cloud-init.yaml.tftpl", {
-    access_url    = var.access_bootstrap_url
-    access_sha256 = var.access_bootstrap_sha256
+    teleport_proxy      = var.teleport_proxy
+    teleport_token_name = var.teleport_token_name
+    teleport_client_id  = azurerm_user_assigned_identity.jump.client_id
+    access_url          = var.access_bootstrap_url
+    access_sha256       = var.access_bootstrap_sha256
   }))
   depends_on = [
     azurerm_subnet_network_security_group_association.ops,

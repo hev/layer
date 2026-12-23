@@ -1,0 +1,5 @@
+public_hostname = "teleport.example.com"
+acme_email = "ops@example.com"
+vpc_id = "vpc-example"
+subnet_id = "subnet-example"
+recordings_bucket_name = "customer-a-teleport-recordings-example"
