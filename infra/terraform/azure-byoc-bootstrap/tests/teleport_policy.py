@@ -6,7 +6,7 @@ MODULE = Path(__file__).resolve().parents[1]
 
 
 def check(text):
-    required = ['version=18.6.4', "--proto '=https' --proto-redir '=https'", 'https://cdn.teleport.dev/', 'sha256sum -c -', 'method: azure', 'token_name: "${TELEPORT_TOKEN_NAME}"', 'proxy_server: "${TELEPORT_PROXY}"', 'client_id: "${TELEPORT_AZURE_CLIENT_ID}"', 'listen_addr: 127.0.0.1:3022', 'systemctl enable --now teleport', 'auth_service:\n  enabled: false', 'proxy_service:\n  enabled: false']
+    required = ['version=18.7.6', "--proto '=https' --proto-redir '=https'", 'https://cdn.teleport.dev/', 'sha256sum -c -', 'method: azure', 'token_name: "${TELEPORT_TOKEN_NAME}"', 'proxy_server: "${TELEPORT_PROXY}"', 'client_id: "${TELEPORT_AZURE_CLIENT_ID}"', 'listen_addr: 127.0.0.1:3022', 'systemctl enable --now teleport', 'auth_service:\n  enabled: false', 'proxy_service:\n  enabled: false']
     if any(s not in text for s in required) or any(s in text for s in ['auth_token:', 'method: token', 'http://', '0.0.0.0', 'PRIVATE KEY', 'client_secret:']):
         raise ValueError('Unsafe or unreviewed join configuration')
 
