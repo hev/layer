@@ -61,8 +61,8 @@ runcmd:
     work=$(mktemp -d /var/tmp/teleport-install.XXXXXX)
     trap 'rm -rf "$work"' EXIT
     cd "$work"
-    curl --proto '=https' --proto-redir '=https' -fsSL https://cdn.teleport.dev/teleport-v18.6.4-linux-arm64-bin.tar.gz -o teleport.tar.gz
-    curl --proto '=https' --proto-redir '=https' -fsSL https://cdn.teleport.dev/teleport-v18.6.4-linux-arm64-bin.tar.gz.sha256 -o teleport.sha256
+    curl --proto '=https' --proto-redir '=https' -fsSL https://cdn.teleport.dev/teleport-v18.7.6-linux-arm64-bin.tar.gz -o teleport.tar.gz
+    curl --proto '=https' --proto-redir '=https' -fsSL https://cdn.teleport.dev/teleport-v18.7.6-linux-arm64-bin.tar.gz.sha256 -o teleport.sha256
     echo "$(cut -d ' ' -f1 teleport.sha256)  teleport.tar.gz" | sha256sum -c -
     tar -xzf teleport.tar.gz
     ./teleport/install

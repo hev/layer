@@ -44,3 +44,55 @@ ingress:
   enabled: true
 workerKarpenter:
   enabled: false
+
+# Managed BYOC Datadog fleet metrics (opt in; defaults send nothing).
+# Create a Secret in the Helm release namespace with an api-key entry using
+# your secret manager. Never put the Datadog API key in values or Git.
+# Use an opaque cluster ID; do not use a customer, tenant or namespace name.
+# Merge this into the metrics block above:
+# metrics:
+#   datadog:
+#     enabled: true
+#     site: datadoghq.com
+#     clusterName: fleet-001
+#     apiKeySecretName: datadog-api-key
+#     apiKeySecretKey: api-key
+#
+# The pinned OTel collector scrapes only the release's gateway and Luxir
+# /metrics endpoints, with an exact metric-family allow-list. It sums across
+# ALL source labels (including namespace, tenant, collection, index and URLs),
+# converts counters/histograms to delta before aggregation, preserves bounds,
+# strips all resource attributes, and sends only
+# cluster and source (gateway/luxir) tags. Host metadata, logs, traces, discovery
+# and collector self-metrics are disabled. No Kubernetes API access is needed.
+# Native OTLP HTTP avoids exporter-added heartbeat series. The endpoint is
+# https://otlp.<site>/v1/metrics; no Datadog Agent or host discovery is used.
+# Intake protocol: https://docs.datadoghq.com/opentelemetry/setup/otlp_ingest/metrics/
+# The Luxir NetworkPolicy admits this release's collector on the HTTP port
+# only when opted in. Keep CNI NetworkPolicy enforcement enabled.
+#
+# Query counts from duration histograms provide QPS; distributions provide
+# latency. luxir_request_errors_total and layer_pipeline_failed_total provide
+# aggregate errors; process_resident_memory_bytes (source:luxir),
+# luxir_index_committed_bytes, luxir_index_documents and layer_udf_queue_depth
+# cover RSS, snapshot bytes, documents and queue depth. Filesystem gauges
+# describe the Luxir data volume, not total cluster disk usage.
+# With archive.enabled and a gateway image built with the archive feature,
+# the gateway observes persisted run records (including
+# Kubernetes Jobs), cached for 60s with a 2s refresh budget. The archive metrics
+# are gauges: health_scrape_success, recent_failed_runs (ten latest runs per
+# observed namespace), and oldest_success_timestamp_seconds (the oldest of
+# each namespace's latest successful exports in that window; zero if any has
+# none). These have the layer_archive_ prefix. No run errors or identifiers
+# are exported. Check health_scrape_success before interpreting freshness;
+# timeouts/errors or more than 100 namespaces omit health values and emit 0.
+# This is an operational signal, not a per-namespace backup coverage guarantee.
+#
+# Narrow allowedMetrics by removing exact family names. Adding names requires
+# reviewing their contents and units; all labels are still aggregated away.
+# Missing source metrics stay absent. One collector scrapes each service;
+# this baseline targets the single-replica Managed BYOC gateway/Luxir topology.
+# Revisit scraping/aggregation before scaling either service to multiple pods.
+# Resource cap: requests 50m/96Mi, limits 200m/128Mi; size up only after measuring
+# large source scrapes. Turning enabled off removes the collector and its
+# Luxir ingress permission; it does not affect local VictoriaMetrics.

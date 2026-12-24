@@ -124,7 +124,7 @@ Design source: Managed BYOC memo, board #92 (2026-12-10). Docs reviewed:
 
 ## Teleport Azure join
 
-The reviewed `scripts/teleport-azure-join.sh` uses Teleport CE **18.6.4**, with
+The reviewed `scripts/teleport-azure-join.sh` uses Teleport CE **18.7.6**, with
 HTTPS-only downloads (including redirects) and release-sidecar SHA256 checking.
 It supports amd64 and arm64. The rule name is public metadata, not a static join
 secret. Teleport obtains short-lived Azure identity proof from IMDS at runtime;

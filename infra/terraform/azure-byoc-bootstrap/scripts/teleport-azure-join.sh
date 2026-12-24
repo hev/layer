@@ -7,7 +7,7 @@ source /etc/teleport-azure.conf
 [[ ${TELEPORT_PROXY:?} =~ ^[a-zA-Z0-9.-]+:443$ ]] || exit 1
 [[ ${TELEPORT_TOKEN_NAME:?} =~ ^[a-zA-Z0-9_-]+$ ]] || exit 1
 [[ ${TELEPORT_AZURE_CLIENT_ID:?} =~ ^[a-fA-F0-9-]{36}$ ]] || exit 1
-version=18.6.4
+version=18.7.6
 case $(uname -m) in
   x86_64) arch=amd64 ;;
   aarch64) arch=arm64 ;;

@@ -27,7 +27,7 @@ it is unnecessary for this ACME flow and does not create an HTTP listener.
 Certificate issuance retries once DNS points at the instance; inspect the
 Teleport journal via SSM if startup fails.
 
-Cloud-init installs pinned Teleport CE **18.6.4** from `cdn.teleport.dev`, checks
+Cloud-init installs pinned Teleport CE **18.7.6** from `cdn.teleport.dev`, checks
 its release SHA256 sidecar, and installs pinned AWS CLI **2.22.35** for archival.
 The checksum sidecar detects corruption; trust still depends on the HTTPS
 release origin. Review release updates and compatibility before changing pins;

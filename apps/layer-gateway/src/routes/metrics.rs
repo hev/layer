@@ -34,12 +34,14 @@ pub async fn prometheus_metrics(State(state): State<Arc<AppState>>) -> Response 
     }
 
     match state.metrics.encode() {
-        Ok(body) => (
-            StatusCode::OK,
-            [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
-            body,
-        )
-            .into_response(),
+        Ok(body) => {
+            (
+                StatusCode::OK,
+                [("content-type", "text/plain; version=0.0.4; charset=utf-8")],
+                body,
+            )
+                .into_response()
+        }
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
 }
