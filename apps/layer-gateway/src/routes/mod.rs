@@ -11,6 +11,7 @@ pub mod health;
 pub mod hybrid_text;
 pub mod init;
 pub(crate) mod latest_relation;
+pub mod layer_wire;
 pub mod metadata;
 pub mod metrics;
 pub mod metrics_catalog;

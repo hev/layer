@@ -339,7 +339,7 @@ async fn compare_inner(
 }
 
 fn rate(agreed: u64, total: u64) -> Option<f64> {
-    (total > 0).then(|| agreed as f64 / total as f64)
+    (total > 0).then_some(agreed as f64 / total as f64)
 }
 
 #[derive(Default)]

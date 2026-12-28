@@ -169,22 +169,31 @@ fn validation(message: impl Into<String>) -> AppError {
     AppError::Validation(message.into())
 }
 
+#[cfg(test)]
 fn parse_request(body: &Value) -> Result<SearchRequest, AppError> {
+    parse_with_limits(body, None)
+}
+
+fn parse_with_limits(body: &Value, window: Option<u32>) -> Result<SearchRequest, AppError> {
+    let (max_top_k, min_pool, max_pool) = match window {
+        Some(window) => (window, 1, window),
+        None => (MAX_TOP_K, MIN_POOL, MAX_POOL),
+    };
     let parsed: SearchRequestBody = serde_json::from_value(body.clone())
         .map_err(|error| validation(format!("invalid search request: {error}")))?;
     if parsed.query.trim().is_empty() {
         return Err(validation("`query` must be a non-empty string"));
     }
     let mut pool = parsed.pool.unwrap_or(DEFAULT_POOL);
-    if !(MIN_POOL..=MAX_POOL).contains(&pool) {
+    if !(min_pool..=max_pool).contains(&pool) {
         return Err(validation(format!(
-            "`pool` must be between {MIN_POOL} and {MAX_POOL}"
+            "`pool` must be between {min_pool} and {max_pool}"
         )));
     }
     let top_k = parsed.top_k.unwrap_or(DEFAULT_TOP_K);
-    if !(1..=MAX_TOP_K).contains(&top_k) {
+    if !(1..=max_top_k).contains(&top_k) {
         return Err(validation(format!(
-            "`top_k` must be between 1 and {MAX_TOP_K}"
+            "`top_k` must be between 1 and {max_top_k}"
         )));
     }
     if top_k > pool {
@@ -1160,8 +1169,19 @@ pub async fn search(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Result<Response, AppError> {
+    search_with_window(state, namespace, headers, body, None).await
+}
+
+/// The Layer wire validates its own bounded window before entering search.
+pub(crate) async fn search_with_window(
+    state: Arc<AppState>,
+    namespace: String,
+    headers: HeaderMap,
+    body: Value,
+    window: Option<u32>,
+) -> Result<Response, AppError> {
     state.telemetry.touch_search();
-    let outcome = run_search(&state, &namespace, &body).await;
+    let outcome = run_search(&state, &namespace, &body, window).await;
     let status = match &outcome {
         Ok(_) => STATUS_OK,
         Err(AppError::Validation(_) | AppError::SearchRejected { .. }) => STATUS_LAYER_ERROR,
@@ -1237,9 +1257,10 @@ async fn run_search(
     state: &AppState,
     namespace: &str,
     body: &Value,
+    window: Option<u32>,
 ) -> Result<SearchOutcome, AppError> {
     let started = Instant::now();
-    let request = parse_request(body)?;
+    let request = parse_with_limits(body, window)?;
 
     let capabilities = state.turbopuffer().capabilities_for_namespace(namespace);
     capabilities
@@ -1348,7 +1369,7 @@ async fn run_search(
     let shard_count = active_shard_count(state, namespace).await;
     let threads =
         crate::routes::scans::resolve_scan_threads_with_active(state, namespace, None, shard_count);
-    let per_leg_limit = default_per_leg_limit(request.pool);
+    let per_leg_limit = default_per_leg_limit(request.pool).max(u64::from(request.pool));
     // Legs also fetch the grouping attributes; collapse reads them off the
     // candidates, and the response omits them unless the caller asked.
     let collapse_by = match &request.collapse {

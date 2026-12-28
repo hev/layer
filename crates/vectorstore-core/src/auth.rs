@@ -1,19 +1,32 @@
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ApiScope {
     Read,
     Write,
     Admin,
     /// Constrained child-key management; never implies admin or data access.
     Mint,
+    View(String),
 }
 
 impl ApiScope {
-    pub fn as_str(self) -> &'static str {
+    pub fn parse_view(scope: &str) -> Option<Self> {
+        let (ns, view) = scope.strip_prefix("view:")?.split_once('/')?;
+        let valid = |part: &str| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+        };
+        (valid(ns) && valid(view)).then(|| Self::View(scope.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
         match self {
             ApiScope::Read => "read",
             ApiScope::Write => "write",
             ApiScope::Admin => "admin",
             ApiScope::Mint => "mint",
+            ApiScope::View(scope) => scope,
         }
     }
 }

@@ -52,6 +52,7 @@ Commands:
   pipeline list             List pipelines with live queue status
   pipeline get ID           Show one pipeline with live queue status
   run -f FUNCTION.yaml      Apply a Function CR and run it to drained
+  status                    Probe health of gateway, operator, Luxir, and SlateDB
   udf list                  List registered UDFs with queue status
   udf get UDF_ID            Show one UDF's queue counts and discovery progress
   vectorstore list          List vector stores
@@ -198,6 +199,7 @@ func (app App) newRootCommand() *cobra.Command {
 	root.AddCommand(newKeysCommand(app, flags))
 	root.AddCommand(newPipelineCommand(app, flags))
 	root.AddCommand(newRunCommand(app, flags))
+	root.AddCommand(newStatusCommand(app, flags))
 	root.AddCommand(newUdfCommand(app, flags))
 	root.AddCommand(newVectorstoreCommand(app, flags))
 	root.AddCommand(newWarehouseCommand(app, flags))

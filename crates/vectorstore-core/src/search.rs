@@ -2099,7 +2099,7 @@ fn wire_row(result: QueryResult) -> Value {
     Value::Object(row)
 }
 
-fn compare_scalar(a: &Value, b: &Value) -> Ordering {
+pub(crate) fn compare_scalar(a: &Value, b: &Value) -> Ordering {
     let integer = |n: &serde_json::Number| {
         n.as_u64()
             .map(i128::from)

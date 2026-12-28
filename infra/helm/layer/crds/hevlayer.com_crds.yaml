@@ -632,11 +632,7 @@ spec:
                           type: string
                         scopes:
                           items:
-                            enum:
-                            - read
-                            - write
-                            - admin
-                            - mint
+                            pattern: ^(read|write|admin|mint|view:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$
                             type: string
                           type: array
                         secretRef:
@@ -804,11 +800,7 @@ spec:
                     scopes:
                       description: Layer-enforced scopes against the entitlement's target.
                       items:
-                        enum:
-                        - read
-                        - write
-                        - admin
-                        - mint
+                        pattern: ^(read|write|admin|mint|view:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$
                         type: string
                       type: array
                     secretRef:

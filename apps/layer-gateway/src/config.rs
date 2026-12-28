@@ -44,6 +44,9 @@ impl KubernetesScope {
 
 #[derive(Debug, Clone)]
 pub struct Config {
+    #[cfg(feature = "pro")]
+    pub view_public_key: Option<[u8; 32]>,
+    pub views: crate::routes::layer_wire::views::Views,
     pub drain_marker_path: PathBuf,
     pub aerospike_hosts: Option<String>,
     pub aerospike_namespace: String,
@@ -366,6 +369,9 @@ impl Config {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(500),
+            #[cfg(feature = "pro")]
+            view_public_key: crate::auth::load_view_key(),
+            views: load_views().unwrap_or_else(|e| panic!("invalid Layer views: {e}")),
             facet_fields: env::var("LAYER_FACET_FIELDS")
                 .ok()
                 .and_then(|s| serde_json::from_str::<HashMap<String, Vec<String>>>(&s).ok())
@@ -660,6 +666,19 @@ fn trimmed_non_empty(value: String) -> Option<String> {
     } else {
         Some(value.to_string())
     }
+}
+
+fn load_views() -> Result<crate::routes::layer_wire::views::Views, String> {
+    let input = match (
+        env::var_os("LAYER_VIEWS_FILE"),
+        env::var_os("LAYER_VIEWS_JSON"),
+    ) {
+        (None, None) => return Ok(Default::default()),
+        (Some(path), None) => fs::read_to_string(path).map_err(|e| e.to_string())?,
+        (None, Some(raw)) => raw.into_string().map_err(|_| "invalid UTF-8")?,
+        _ => return Err("set only one of LAYER_VIEWS_FILE and LAYER_VIEWS_JSON".into()),
+    };
+    crate::routes::layer_wire::views::Views::parse(&input)
 }
 
 #[cfg(test)]

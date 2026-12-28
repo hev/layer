@@ -378,6 +378,7 @@ pub async fn run_with_options(options: ServerOptions) {
         last_snapshot_at: Arc::new(DashMap::new()),
         last_snapshot_attempt_at: Arc::new(DashMap::new()),
         snapshot_inflight: Arc::new(DashMap::new()),
+        views: config.views,
         inbound_auth: resolved_stores.inbound_auth.clone(),
         minted_key_verifier: None,
         key_store: None,

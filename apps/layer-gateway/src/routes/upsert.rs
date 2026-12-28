@@ -257,7 +257,7 @@ impl Drop for WriteLockPhases {
 
 /// POST /v2/namespaces/{namespace}
 ///
-/// Native Turbopuffer write bodies are the only public write surface. The
+/// Shared entry point for native Turbopuffer write bodies. The
 /// gateway enriches row-producing native shapes in place, applies Layer cache
 /// and UDF side effects, and returns the upstream Turbopuffer response body.
 pub async fn upsert_or_delete(
@@ -322,10 +322,63 @@ pub(crate) async fn write_namespace(
     namespace: String,
     uri: axum::http::Uri,
     grant: Option<Extension<CallerGrant>>,
+    body: Value,
+    staged_rows: bool,
+    respond_async: bool,
+) -> Result<Response, AppError> {
+    let mut lock = lock_namespace(&state, &namespace).await;
+    write_locked(
+        &mut lock,
+        state,
+        uri,
+        grant,
+        body,
+        staged_rows,
+        respond_async,
+    )
+    .await
+}
+
+pub(super) struct NamespaceWrite {
+    phases: WriteLockPhases,
+    _guard: tokio::sync::OwnedMutexGuard<()>,
+}
+
+pub(super) async fn lock_namespace(state: &AppState, namespace: &str) -> NamespaceWrite {
+    let reconcile_lock = state
+        .reconcile_locks
+        .entry(namespace.to_owned())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+        .clone();
+    let waiting = Instant::now();
+    let _reconcile_guard = reconcile_lock.lock_owned().await;
+    // Dropped before the mutex guard: records wait, hold and the pre-write phase
+    // whichever way the write returns.
+    let phases = WriteLockPhases {
+        metrics: Arc::clone(&state.metrics),
+        namespace: namespace.to_owned(),
+        wait: waiting.elapsed().as_secs_f64(),
+        held: Instant::now(),
+        prewrite: None,
+    };
+
+    NamespaceWrite {
+        phases,
+        _guard: _reconcile_guard,
+    }
+}
+
+pub(super) async fn write_locked(
+    lock: &mut NamespaceWrite,
+    state: Arc<AppState>,
+    uri: axum::http::Uri,
+    grant: Option<Extension<CallerGrant>>,
     mut body: Value,
     staged_rows: bool,
     respond_async: bool,
 ) -> Result<Response, AppError> {
+    let namespace = lock.phases.namespace.clone();
+    let phases = &mut lock.phases;
     #[cfg(feature = "cdc-capture")]
     if state
         .cdc_capture
@@ -344,23 +397,6 @@ pub(crate) async fn write_namespace(
             &state, &namespace,
         ));
     }
-    let reconcile_lock = state
-        .reconcile_locks
-        .entry(namespace.clone())
-        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
-        .clone();
-    let waiting = Instant::now();
-    let _reconcile_guard = reconcile_lock.lock().await;
-    // Dropped before the mutex guard: records wait, hold and the pre-write phase
-    // whichever way the write returns.
-    let mut phases = WriteLockPhases {
-        metrics: Arc::clone(&state.metrics),
-        namespace: namespace.clone(),
-        wait: waiting.elapsed().as_secs_f64(),
-        held: Instant::now(),
-        prewrite: None,
-    };
-
     // Branch and copy bodies are classified before anything can rewrite
     // them, and forwarded byte-for-byte on their own path (RFC 0124).
     if let Some(classified) = crate::routes::branch::classify(&body) {

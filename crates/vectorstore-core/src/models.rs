@@ -61,7 +61,7 @@ impl QueryResult {
 pub fn id_from_wire(value: &Value) -> Option<(String, bool)> {
     match value {
         Value::String(id) => Some((id.clone(), false)),
-        Value::Number(id) => id.as_u64().map(|id| (id.to_string(), true)),
+        Value::Number(id) if id.is_u64() || id.is_i64() => Some((id.to_string(), true)),
         _ => None,
     }
 }

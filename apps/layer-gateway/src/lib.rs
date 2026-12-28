@@ -103,6 +103,9 @@ mod work_identity;
 // work-identity:end
 
 pub struct AppState {
+    #[cfg(feature = "pro")]
+    pub view_public_key: Option<[u8; 32]>,
+    pub views: routes::layer_wire::views::Views,
     #[cfg(feature = "cdc-capture")]
     pub cdc_capture: Option<Arc<cdc_capture::Runtime>>,
     pub namespace_purges: Arc<namespace_purge::NamespacePurges>,
@@ -1182,6 +1185,7 @@ pub fn build_router_with_mcp(state: Arc<AppState>, mcp: Option<Arc<mcp::McpRegis
             get(routes::capabilities::namespace_capabilities),
         )
         .route("/v2/namespaces", get(routes::namespaces::list_namespaces))
+        .merge(routes::layer_wire::router())
         .route("/v1/namespaces", get(routes::turbopuffer::passthrough_get))
         .route(
             "/v1/namespaces/{namespace}/hint_cache_warm",

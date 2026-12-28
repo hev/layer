@@ -140,6 +140,14 @@ pub type QueryPermit = Arc<
         > + Send
         + Sync,
 >;
+// A fused query can issue many ranked reads through the same client. Scope
+// the override to this future so concurrent requests keep their own default.
+tokio::task_local! { static STRONG_RANKED_READS: (); }
+
+pub async fn scope_strong_ranked_reads<F: std::future::Future>(future: F) -> F::Output {
+    STRONG_RANKED_READS.scope((), future).await
+}
+
 tokio::task_local! { static QUERY_PERMIT: QueryPermit; }
 pub async fn scope_query_permit<F: std::future::Future>(
     permit: QueryPermit,
@@ -3573,7 +3581,7 @@ impl TurbopufferClient for HttpTurbopufferClient {
         let mut body = serde_json::json!({
             "rank_by": rank_by.clone(),
             "top_k": top_k,
-            "consistency": {"level": "eventual"},
+            "consistency": {"level": if STRONG_RANKED_READS.try_with(|_|()).is_ok() {"strong"} else {"eventual"}},
         });
         if let Some(f) = filters {
             body["filters"] = f.clone();
@@ -4042,6 +4050,8 @@ pub struct MockTurbopufferClient {
     fetch_requests: AtomicUsize,
     reserve_fetches: std::sync::atomic::AtomicBool,
     docs: tokio::sync::RwLock<HashMap<String, HashMap<String, DocumentResponse>>>,
+    // DocumentResponse keys are strings even for integer wire ids.
+    wire_ids: tokio::sync::RwLock<HashMap<String, HashMap<String, Value>>>,
     /// Per-namespace per-id vector, populated by `upsert`. `fetch_vector`
     /// reads here. Stored separately from `docs` because `DocumentResponse`
     /// intentionally omits the vector field.
@@ -4149,6 +4159,7 @@ impl MockTurbopufferClient {
             fetch_requests: AtomicUsize::new(0),
             reserve_fetches: std::sync::atomic::AtomicBool::new(false),
             docs: tokio::sync::RwLock::new(HashMap::new()),
+            wire_ids: Default::default(),
             vectors: tokio::sync::RwLock::new(HashMap::new()),
             status: tokio::sync::RwLock::new(HashMap::new()),
             metadata_overrides: tokio::sync::RwLock::new(HashMap::new()),
@@ -4877,6 +4888,7 @@ impl TurbopufferClient for MockTurbopufferClient {
             .unwrap_or("");
 
         let store = self.docs.read().await;
+        let wire_ids = self.wire_ids.read().await;
         let mut matches: Vec<QueryResult> = store
             .get(namespace)
             .map(|ns| {
@@ -4912,7 +4924,10 @@ impl TurbopufferClient for MockTurbopufferClient {
                     })
                     .map(|doc| QueryResult {
                         id: doc.id.clone(),
-                        numeric_id: false,
+                        numeric_id: wire_ids
+                            .get(namespace)
+                            .and_then(|m| m.get(&doc.id))
+                            .is_some_and(Value::is_number),
                         // Deterministic per-id pseudo-score lets pagination tests
                         // assert "shard saturated → recurse with score-band filter".
                         dist: Some(mock_score(&doc.id)),
@@ -4961,7 +4976,7 @@ impl TurbopufferClient for MockTurbopufferClient {
 
         let mut results = Vec::with_capacity(legs.len());
         for _ in legs {
-            results.push(mock_query_body(self, namespace).await?);
+            results.push(mock_query_body(self, namespace, None).await?);
         }
 
         // Fused mode: apply real RRF over the per-leg row lists so the
@@ -5268,7 +5283,7 @@ async fn mock_passthrough(
                     .unwrap_or_default();
                 let mut results = Vec::new();
                 for _ in &queries {
-                    results.push(mock_query_body(client, namespace).await?);
+                    results.push(mock_query_body(client, namespace, None).await?);
                 }
                 return Ok(serde_json::json!({
                     "results": results,
@@ -5279,7 +5294,7 @@ async fn mock_passthrough(
             if let Some(response) = mock_native_query(client, namespace, &body).await {
                 return Ok(response);
             }
-            mock_query_body(client, namespace).await
+            mock_query_body(client, namespace, body.get("filters")).await
         }
         ("POST", ["v2", "namespaces", _namespace, "explain_query"]) => {
             Ok(serde_json::json!({ "plan_text": "mock query plan" }))
@@ -5416,6 +5431,13 @@ async fn mock_write_body(
                     attributes.insert(key.clone(), value.clone());
                 }
             }
+            client
+                .wire_ids
+                .write()
+                .await
+                .entry(namespace.into())
+                .or_default()
+                .insert(id.clone(), row_obj["id"].clone());
             ns.insert(
                 id.clone(),
                 DocumentResponse {
@@ -5466,6 +5488,13 @@ async fn mock_write_body(
                     attributes.insert(key.clone(), value.clone());
                 }
             }
+            client
+                .wire_ids
+                .write()
+                .await
+                .entry(namespace.into())
+                .or_default()
+                .insert(id.clone(), id_value.clone());
             ns.insert(
                 id.clone(),
                 DocumentResponse {
@@ -5621,32 +5650,38 @@ async fn mock_write_body(
 /// Mock bytes a native query bills, as upstream's floor does for a small namespace.
 pub const MOCK_NATIVE_QUERY_BILLED_BYTES: u64 = 1_280_000_000;
 
-fn mock_filter_matches(filter: &Value, doc: &DocumentResponse) -> bool {
+fn mock_filter_matches(filter: &Value, doc: &DocumentResponse, id: &Value) -> bool {
     let Some(parts) = filter.as_array() else {
         return true;
     };
     match (parts.first().and_then(Value::as_str), parts.get(1)) {
-        (Some("And"), Some(Value::Array(all))) => all.iter().all(|f| mock_filter_matches(f, doc)),
-        (Some("Or"), Some(Value::Array(any))) => any.iter().any(|f| mock_filter_matches(f, doc)),
+        (Some("And"), Some(Value::Array(all))) => {
+            all.iter().all(|f| mock_filter_matches(f, doc, id))
+        }
+        (Some("Or"), Some(Value::Array(any))) => {
+            any.iter().any(|f| mock_filter_matches(f, doc, id))
+        }
         (Some(attr), Some(Value::String(op))) => {
             let value = if attr == "id" {
-                Some(Value::String(doc.id.clone()))
+                Some(id.clone())
             } else {
                 doc.attributes.get(attr).cloned()
             }
             .unwrap_or(Value::Null);
             let want = parts.get(2).cloned().unwrap_or(Value::Null);
-            let order = match (value.as_f64(), want.as_f64()) {
-                (Some(a), Some(b)) => a.partial_cmp(&b),
-                _ => value.as_str().zip(want.as_str()).map(|(a, b)| a.cmp(b)),
-            };
+            let order = crate::search::compare_scalar(&value, &want);
             match op.as_str() {
+                "In" if attr == "id" => want
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|id| mock_id_to_string(id) == doc.id)),
+                "In" => want.as_array().is_some_and(|items| items.contains(&value)),
+                "NotIn" => want.as_array().is_some_and(|items| !items.contains(&value)),
                 "Eq" => value == want,
                 "NotEq" => value != want,
-                "Gte" => order.is_some_and(|o| o.is_ge()),
-                "Gt" => order.is_some_and(|o| o.is_gt()),
-                "Lte" => order.is_some_and(|o| o.is_le()),
-                "Lt" => order.is_some_and(|o| o.is_lt()),
+                "Gte" => order.is_ge(),
+                "Gt" => order.is_gt(),
+                "Lte" => order.is_le(),
+                "Lt" => order.is_lt(),
                 _ => true,
             }
         }
@@ -5663,6 +5698,14 @@ async fn mock_native_query(
     body: &Value,
 ) -> Option<Value> {
     let docs = client.docs.read().await;
+    let wire_ids = client.wire_ids.read().await;
+    let wire_id = |doc: &DocumentResponse| {
+        wire_ids
+            .get(namespace)
+            .and_then(|ids| ids.get(&doc.id))
+            .cloned()
+            .unwrap_or_else(|| Value::String(doc.id.clone()))
+    };
     let matching: Vec<&DocumentResponse> = docs
         .get(namespace)
         .map(|ns| ns.values().collect())
@@ -5671,7 +5714,7 @@ async fn mock_native_query(
         .into_iter()
         .filter(|doc| {
             body.get("filters")
-                .is_none_or(|filter| mock_filter_matches(filter, doc))
+                .is_none_or(|filter| mock_filter_matches(filter, doc, &wire_id(doc)))
         })
         .collect();
     let top_k = body.get("top_k").and_then(Value::as_u64).unwrap_or(1200) as usize;
@@ -5746,60 +5789,79 @@ async fn mock_native_query(
     }
     let order = body.get("rank_by").and_then(Value::as_array)?;
     let (attr, direction) = (order.first()?.as_str()?, order.get(1)?.as_str()?);
-    if attr == "id" || !matches!(direction, "asc" | "desc") {
+    // Point queries explicitly request complete rows, including stored vectors.
+    if attr == "id" && body["filters"][0] == "id" && body["filters"][1] == "In" {
+        let ids = body["filters"][2].as_array()?;
+        let vectors = client.vectors.read().await;
+        let mut rows = Vec::new();
+        for doc in matching {
+            let Some(id) = ids.iter().find(|id| mock_id_to_string(id) == doc.id) else {
+                continue;
+            };
+            let mut row = serde_json::json!(doc.attributes);
+            row["id"] = id.clone();
+            if let Some(vector) = vectors.get(namespace).and_then(|vs| vs.get(&doc.id)) {
+                row["vector"] = serde_json::json!(vector);
+            }
+            rows.push(row);
+        }
+        return Some(serde_json::json!({"rows":rows,"billing":billing(32)}));
+    }
+    if !matches!(direction, "asc" | "desc") {
         return None;
     }
-    let mut rows: Vec<&DocumentResponse> = matching;
-    rows.sort_by(|a, b| {
-        let (a, b) = (
-            a.attributes.get(attr).and_then(Value::as_f64),
-            b.attributes.get(attr).and_then(Value::as_f64),
-        );
-        a.partial_cmp(&b).unwrap_or(std::cmp::Ordering::Equal)
-    });
-    if direction == "desc" {
-        rows.reverse();
-    }
-    let rows: Vec<Value> = rows
+    let mut rows: Vec<Value> = matching
         .into_iter()
-        .take(top_k)
         .map(|doc| {
-            let mut row = serde_json::Map::new();
-            row.insert("id".into(), Value::String(doc.id.clone()));
-            if let Some(value) = doc.attributes.get(attr) {
-                row.insert(attr.to_string(), value.clone());
-            }
-            Value::Object(row)
+            let mut row = serde_json::json!(doc.attributes);
+            row["id"] = wire_id(doc);
+            row
         })
         .collect();
+    rows.sort_by(|a, b| {
+        let order = crate::search::compare_scalar(&a[attr], &b[attr]);
+        let order = if direction == "desc" {
+            order.reverse()
+        } else {
+            order
+        };
+        order.then_with(|| crate::search::compare_scalar(&a["id"], &b["id"]))
+    });
+    rows.truncate(top_k);
     Some(serde_json::json!({ "rows": rows, "billing": billing(32) }))
 }
 
 async fn mock_query_body(
     client: &MockTurbopufferClient,
     namespace: &str,
+    filter: Option<&Value>,
 ) -> Result<Value, TurbopufferError> {
     let docs = client.docs.read().await;
+    let ids = client.wire_ids.read().await;
     let rows = docs
         .get(namespace)
         .map(|ns| {
             let mut rows: Vec<Value> = ns
                 .values()
-                .map(|doc| {
+                .filter_map(|doc| {
+                    let id = ids
+                        .get(namespace)
+                        .and_then(|m| m.get(&doc.id))
+                        .cloned()
+                        .unwrap_or_else(|| Value::String(doc.id.clone()));
+                    if filter.is_some_and(|f| !mock_filter_matches(f, doc, &id)) {
+                        return None;
+                    }
                     let mut row = serde_json::Map::new();
-                    row.insert("id".into(), Value::String(doc.id.clone()));
+                    row.insert("id".into(), id);
                     row.insert("$dist".into(), Value::from(mock_score(&doc.id)));
                     for (key, value) in &doc.attributes {
                         row.insert(key.clone(), value.clone());
                     }
-                    Value::Object(row)
+                    Some(Value::Object(row))
                 })
                 .collect();
-            rows.sort_by(|a, b| {
-                a.get("id")
-                    .and_then(|value| value.as_str())
-                    .cmp(&b.get("id").and_then(|value| value.as_str()))
-            });
+            rows.sort_by(|a, b| crate::search::compare_scalar(&a["id"], &b["id"]));
             rows
         })
         .unwrap_or_default();
@@ -5829,7 +5891,7 @@ pub const WRITE_REVISION_ATTR: &str = "_hevlayer_write_revision";
 /// `Σ weight/(rank_constant + rank)` across the legs that returned it (rank is
 /// 1-based within a leg). Returns fused rows sorted by `$score` descending
 /// with `id` as tiebreaker, mirroring upstream's fused multi-query response.
-pub(crate) fn rrf_fuse(leg_bodies: &[Value], rank_constant: f64, weights: &[f64]) -> Vec<Value> {
+pub fn rrf_fuse(leg_bodies: &[Value], rank_constant: f64, weights: &[f64]) -> Vec<Value> {
     let mut scores = HashMap::<(String, bool), (f64, Value)>::new();
     for (body, weight) in leg_bodies.iter().zip(weights) {
         if *weight == 0.0 {

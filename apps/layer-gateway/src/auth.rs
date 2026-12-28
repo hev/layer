@@ -77,10 +77,40 @@ pub fn authorize_namespace(
 
 pub async fn require_api_key(
     State(state): State<Arc<AppState>>,
+    request: Request<axum::body::Body>,
+    next: Next,
+) -> Response {
+    let layer = request.uri().path().starts_with("/layer/v0/");
+    let response = authenticate(state, request, next).await;
+    if layer {
+        crate::routes::layer_wire::normalize_error(response).await
+    } else {
+        response
+    }
+}
+
+async fn authenticate(
+    state: Arc<AppState>,
     mut request: Request<axum::body::Body>,
     next: Next,
 ) -> Response {
-    let required_scope = required_scope(request.method(), request.uri().path());
+    let path = request.uri().path();
+    let view = crate::routes::layer_wire::views::view_scope(request.method(), path);
+    // Match the exact namespace used for store selection and upstream URI construction.
+    // Encoded separators or dot segments must never change the authorized resource.
+    let layer_namespace = path
+        .strip_prefix("/layer/v0/namespaces/")
+        .and_then(|rest| rest.split('/').next());
+    if layer_namespace
+        .is_some_and(|ns| ns.is_empty() || matches!(ns, "." | "..") || ns.contains(['%', '\\']))
+    {
+        return (StatusCode::BAD_REQUEST, "invalid namespace").into_response();
+    }
+    let required_scope = if view.is_some() {
+        ApiScope::Read
+    } else {
+        required_scope(request.method(), path)
+    };
     if state.inbound_auth.is_open() {
         return run_with_billing_caller(request, next).await;
     }
@@ -117,7 +147,9 @@ pub async fn require_api_key(
                 scopes: key.scopes.clone(),
                 namespaces: Vec::new(),
             };
-            if !authenticated.has_scope(required_scope) {
+            if !authenticated.has_scope(required_scope.clone())
+                && !view.is_some_and(|scope| authenticated.has_scope(scope))
+            {
                 return insufficient_scope(required_scope);
             }
             request
