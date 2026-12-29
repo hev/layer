@@ -307,6 +307,10 @@ pub async fn run_with_options(options: ServerOptions) {
         draining: Arc::new(AtomicBool::new(false)),
         drain_marker_path: config.drain_marker_path.clone(),
         metrics: Arc::clone(&metrics),
+        recall: Arc::new(crate::recall::RecallSampler::new(
+            crate::recall::RecallConfig::from_env(),
+            Arc::clone(&metrics),
+        )),
         telemetry: Arc::clone(&telemetry_counters),
         turbopuffer: turbopuffer.clone(),
         embedding_provider,
@@ -419,6 +423,7 @@ pub async fn run_with_options(options: ServerOptions) {
     });
 
     if let Some(tpuf) = turbopuffer {
+        state.recall.spawn_worker(Arc::clone(&tpuf));
         let watcher = Arc::clone(&consistency);
         let poll_interval = Duration::from_millis(config.consistency_poll_interval_ms);
         let stable_poll_interval =

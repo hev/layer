@@ -2,6 +2,7 @@
 mod documents;
 mod query;
 mod schema;
+mod sql;
 pub mod views;
 mod write;
 
@@ -28,6 +29,7 @@ pub const NOT_FOUND: &str = "NOT_FOUND";
 
 pub fn router() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/layer/v0/sql", post(sql::run))
         .route(
             "/layer/v0/namespaces/{namespace}/views/{view}/bootstrap",
             get(views::bootstrap).post(views::bootstrap),
@@ -85,6 +87,7 @@ pub(crate) async fn normalize_error(response: Response) -> Response {
         });
     let rejection = StoreRejection::parse(message);
     let code = match status {
+        StatusCode::UNPROCESSABLE_ENTITY if value["code"] == UNSUPPORTED_SQL => UNSUPPORTED_SQL,
         StatusCode::FORBIDDEN if value["code"] == VIEW_FILTER_DENIED => VIEW_FILTER_DENIED,
         StatusCode::UNPROCESSABLE_ENTITY if value["code"] == RANK_OFFSET_EXCEEDED => {
             RANK_OFFSET_EXCEEDED

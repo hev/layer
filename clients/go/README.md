@@ -75,6 +75,7 @@ Pass `[]float32`, `[]float64` or `[]any` of numbers. `DecodeVector(data, "")` re
 - `GetMetricCatalogEntry`
 - `GetNamespaceCapabilities`
 - `GetNamespaceMetadata`
+- `GetNamespaceRecall`
 - `GetNamespaceSnapshot`
 - `GetPipelineDocumentChunks`
 - `GetPipelineStatus`

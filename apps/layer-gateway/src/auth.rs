@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use axum::extract::State;
 use axum::http::{header, Method, Request, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -9,6 +8,9 @@ use serde_json::json;
 pub use vectorstore_core::auth::{ApiScope, InboundAuth, InboundKey};
 
 use crate::AppState;
+
+mod layer_wire;
+pub use layer_wire::require_api_key;
 
 const BEARER_PREFIX: &str = "Bearer ";
 
@@ -75,20 +77,6 @@ pub fn authorize_namespace(
     }
 }
 
-pub async fn require_api_key(
-    State(state): State<Arc<AppState>>,
-    request: Request<axum::body::Body>,
-    next: Next,
-) -> Response {
-    let layer = request.uri().path().starts_with("/layer/v0/");
-    let response = authenticate(state, request, next).await;
-    if layer {
-        crate::routes::layer_wire::normalize_error(response).await
-    } else {
-        response
-    }
-}
-
 async fn authenticate(
     state: Arc<AppState>,
     mut request: Request<axum::body::Body>,
@@ -96,21 +84,7 @@ async fn authenticate(
 ) -> Response {
     let path = request.uri().path();
     let view = crate::routes::layer_wire::views::view_scope(request.method(), path);
-    // Match the exact namespace used for store selection and upstream URI construction.
-    // Encoded separators or dot segments must never change the authorized resource.
-    let layer_namespace = path
-        .strip_prefix("/layer/v0/namespaces/")
-        .and_then(|rest| rest.split('/').next());
-    if layer_namespace
-        .is_some_and(|ns| ns.is_empty() || matches!(ns, "." | "..") || ns.contains(['%', '\\']))
-    {
-        return (StatusCode::BAD_REQUEST, "invalid namespace").into_response();
-    }
-    let required_scope = if view.is_some() {
-        ApiScope::Read
-    } else {
-        required_scope(request.method(), path)
-    };
+    let required_scope = required_scope(request.method(), path);
     if state.inbound_auth.is_open() {
         return run_with_billing_caller(request, next).await;
     }
@@ -179,6 +153,9 @@ fn insufficient_scope(required: ApiScope) -> Response {
 }
 
 fn required_scope(method: &Method, path: &str) -> ApiScope {
+    if let Some(scope) = layer_wire::required_scope(method, path) {
+        return scope;
+    }
     if is_admin_route(method, path) {
         return ApiScope::Admin;
     }

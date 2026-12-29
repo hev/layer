@@ -2178,6 +2178,77 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Error"
+  "/v2/namespaces/{namespace}/recall":
+    get:
+      operationId: getNamespaceRecall
+      x-hevlayer-store-support:
+        turbopuffer: supported
+        search: supported
+      summary: Get live recall@k for a namespace
+      description: 'Rolling live recall@k measured by the continuous recall sampler.
+        With `LAYER_RECALL_SAMPLE_RATE` above 0, that fraction of vector queries is
+        re-run off the request path as an exact filtered scan and compared with the
+        ids the query returned. The window keeps the last `LAYER_RECALL_WINDOW` samples
+        (default 1000). Samples count as a regression when recall is below `LAYER_RECALL_THRESHOLD`
+        (default 0.90). A full sampler queue drops samples instead of slowing queries
+        (`dropped_samples`); scans over `LAYER_RECALL_MAX_SCAN_ROWS` or failures are
+        `skipped_samples`. Sharded namespaces and `rank_by` queries are not sampled.
+        Prometheus: `hevlayer_live_recall_at_k`, `hevlayer_live_recall_regressions_total`,
+        `hevlayer_live_recall_dropped_samples_total`.
+
+        '
+      tags:
+      - namespaces
+      parameters:
+      - "$ref": "#/components/parameters/namespace"
+      responses:
+        '200':
+          description: Rolling recall summary
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                - namespace
+                - enabled
+                - sample_rate
+                - threshold
+                - window
+                - samples
+                - below_threshold_count
+                - dropped_samples
+                - skipped_samples
+                properties:
+                  namespace:
+                    type: string
+                  enabled:
+                    type: boolean
+                  sample_rate:
+                    type: number
+                  threshold:
+                    type: number
+                  window:
+                    type: integer
+                  samples:
+                    type: integer
+                  mean_recall:
+                    type:
+                    - number
+                    - 'null'
+                  p10_recall:
+                    type:
+                    - number
+                    - 'null'
+                  min_recall:
+                    type:
+                    - number
+                    - 'null'
+                  below_threshold_count:
+                    type: integer
+                  dropped_samples:
+                    type: integer
+                  skipped_samples:
+                    type: integer
   "/v2/namespaces/{namespace}/capabilities":
     get:
       operationId: getNamespaceCapabilities

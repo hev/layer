@@ -5100,7 +5100,19 @@ impl TurbopufferClient for MockTurbopufferClient {
 
         let page_size = page_size as usize;
         let has_more = filtered.len() > page_size;
-        let documents: Vec<DocumentResponse> = filtered.into_iter().take(page_size).collect();
+        let mut documents: Vec<DocumentResponse> = filtered.into_iter().take(page_size).collect();
+        // Strong scans may project the stored vector, as the real adapters do.
+        if include_attributes.is_some_and(|attrs| attrs.iter().any(|a| a == "vector")) {
+            let vectors = self.vectors.read().await;
+            if let Some(ns_vecs) = vectors.get(namespace) {
+                for doc in &mut documents {
+                    if let Some(vector) = ns_vecs.get(&doc.id) {
+                        doc.attributes
+                            .insert("vector".to_string(), serde_json::json!(vector));
+                    }
+                }
+            }
+        }
         let next_cursor = if has_more {
             documents.last().map(|d| d.id.clone())
         } else {
@@ -5744,6 +5756,9 @@ async fn mock_native_query(
                 None => groups.push((k, vec![doc])),
             }
         }
+        if groups.is_empty() && group_by.is_empty() {
+            groups.push((vec![], vec![]));
+        }
         groups.sort_by_key(|(k, _)| serde_json::to_string(k).unwrap_or_default());
         let computed: Vec<Value> = groups
             .iter()
@@ -5754,8 +5769,33 @@ async fn mock_native_query(
                     row.insert((*attr).to_string(), value.clone());
                 }
                 for (name, spec) in aggregates {
+                    let values = members.iter().filter_map(|d| {
+                        let v = d.attributes.get(spec.get(1)?.as_str()?)?;
+                        (!v.is_null()).then_some(v)
+                    });
                     let value = match spec.get(0).and_then(Value::as_str) {
+                        Some("Count") if spec.get(1).is_some() && spec[1] != "id" => {
+                            Value::from(values.count())
+                        }
                         Some("Count") => Value::from(members.len() as u64),
+                        Some("Min") => values
+                            .min_by(|a, b| crate::search::compare_scalar(a, b))
+                            .cloned()
+                            .unwrap_or_default(),
+                        Some("Max") => values
+                            .max_by(|a, b| crate::search::compare_scalar(a, b))
+                            .cloned()
+                            .unwrap_or_default(),
+                        Some("Avg") => {
+                            let (sum, n) = values
+                                .filter_map(Value::as_f64)
+                                .fold((0., 0usize), |(s, n), v| (s + v, n + 1));
+                            if n == 0 {
+                                Value::Null
+                            } else {
+                                Value::from(sum / n as f64)
+                            }
+                        }
                         Some("Sum") => {
                             let attr = spec.get(1).and_then(Value::as_str).unwrap_or_default();
                             let sum: f64 = members

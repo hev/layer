@@ -1681,6 +1681,24 @@ func (client *Client) GetNamespaceMetadataWithPerf(ctx context.Context, namespac
 }
 
 
+func (client *Client) GetNamespaceRecall(ctx context.Context, namespace string, options ...RequestOption) (map[string]interface{}, error) {
+	out := map[string]interface{}{}
+	if _, err := client.request(ctx, "GET", fmt.Sprintf("/v2/namespaces/%s/recall", url.PathEscape(namespace)), url.Values{}, nil, &out, options...); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (client *Client) GetNamespaceRecallWithPerf(ctx context.Context, namespace string, options ...RequestOption) (*LayerResponse[map[string]interface{}], error) {
+	out := map[string]interface{}{}
+	perf, err := client.request(ctx, "GET", fmt.Sprintf("/v2/namespaces/%s/recall", url.PathEscape(namespace)), url.Values{}, nil, &out, options...)
+	if err != nil {
+		return nil, err
+	}
+	return &LayerResponse[map[string]interface{}]{Data: out, Perf: *perf}, nil
+}
+
+
 func (client *Client) GetNamespaceSnapshot(ctx context.Context, namespace string, sha string, options ...RequestOption) (*SnapshotBody, error) {
 	out := SnapshotBody{}
 	if _, err := client.request(ctx, "GET", fmt.Sprintf("/v2/namespaces/%s/snapshots/%s", url.PathEscape(namespace), url.PathEscape(sha)), url.Values{}, nil, &out, options...); err != nil {

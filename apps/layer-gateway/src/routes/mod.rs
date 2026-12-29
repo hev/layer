@@ -19,6 +19,7 @@ pub mod multi_query;
 pub mod namespaces;
 pub mod query;
 pub mod query_router;
+pub mod recall;
 pub mod record_versions;
 pub mod scans;
 pub mod search;

@@ -11,6 +11,7 @@ work-identity = ["dep:sqlx", "uuid/serde"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pro", "field-stats-capture", "cdc-capture"))'] }
 [dependencies]
+layer-sql = { path = "../../crates/layer-sql" }
 serde_yaml = "0.9"
 layer-original = { path = "../../crates/layer-original" }
 axum = "0.8"

@@ -428,3 +428,216 @@ async fn request_aware_source_default_preserves_existing_mock_implementation() {
         .unwrap();
     assert!(data.rows.is_empty());
 }
+
+mod batch_filter_equivalence {
+    use crate::latest_relation::{
+        matches_filter, matches_filter_batch, FilteredRows, PreparedFilter, FILTER_BATCH,
+    };
+    use serde_json::{json, Value};
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u64 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            self.0 >> 33
+        }
+    }
+
+    fn row(r: &mut Lcg) -> Value {
+        let tags: Vec<Value> = (0..r.next() % 4)
+            .map(|_| json!(format!("t{}", r.next() % 6)))
+            .collect();
+        match r.next() % 8 {
+            0 => json!({"id": r.next() % 100, "tags": null}),
+            1 => json!({"id": "bad", "tags": tags}),
+            _ => json!({"id": r.next() % 100, "tags": tags, "s": format!("t{}", r.next() % 6)}),
+        }
+    }
+
+    fn filters() -> Vec<Value> {
+        vec![
+            json!(["id", "In", [1, 2, 3, 50]]),
+            json!(["tags", "ContainsAny", ["t1", "t2"]]),
+            json!(["tags", "NotContainsAny", ["t3"]]),
+            json!(["And", [["id", "Gt", 10], ["Not", ["s", "Eq", "t1"]]]]),
+            json!(["Or", [["s", "In", ["t0", "t5"]], ["id", "Lte", 5]]]),
+            json!(["id", "Eq", 7]),
+        ]
+    }
+
+    #[test]
+    fn batch_equals_scalar_including_first_error() {
+        let mut r = Lcg(42);
+        for len in [
+            0usize,
+            1,
+            2,
+            FILTER_BATCH - 1,
+            FILTER_BATCH,
+            FILTER_BATCH + 1,
+            3 * FILTER_BATCH + 7,
+        ] {
+            for _ in 0..3 {
+                let rows: Vec<Value> = (0..len).map(|_| row(&mut r)).collect();
+                for f in filters() {
+                    let scalar: Result<Vec<bool>, String> = rows
+                        .iter()
+                        .map(|x| matches_filter(x, &f).map_err(|e| e.to_string()))
+                        .collect();
+                    let mut out = Vec::new();
+                    let prepared = PreparedFilter::new(&f).unwrap();
+                    let batch = matches_filter_batch(&rows, &prepared, &mut out)
+                        .map(|_| out.clone())
+                        .map_err(|e| e.to_string());
+                    assert_eq!(scalar, batch, "len {len} filter {f}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn next_batch_preserves_order_and_handles_partial_and_empty() {
+        let mut r = Lcg(7);
+        for len in [
+            0usize,
+            1,
+            FILTER_BATCH - 1,
+            FILTER_BATCH,
+            FILTER_BATCH + 1,
+            2 * FILTER_BATCH + 5,
+        ] {
+            // Only well-typed rows so the filter cannot error.
+            let rows: Vec<Value> = (0..len)
+                .map(|i| json!({"id": i, "s": format!("t{}", r.next() % 6)}))
+                .collect();
+            let f = json!(["s", "In", ["t1", "t2"]]);
+            let expected: Vec<Value> = rows
+                .iter()
+                .filter(|x| matches_filter(x, &f).unwrap())
+                .cloned()
+                .collect();
+            let mut it = FilteredRows::new(rows.into_iter(), &f).unwrap();
+            let (mut got, mut consumed) = (Vec::new(), 0);
+            loop {
+                let n = it.next_batch(&mut got).unwrap();
+                if n == 0 {
+                    break;
+                }
+                consumed += n;
+            }
+            assert_eq!(consumed, len);
+            assert_eq!(got, expected);
+        }
+        assert!(FilteredRows::new(std::iter::empty(), &json!(["x", "Bogus", 1])).is_err());
+    }
+
+    /// Every (row value, filter) pair across mixed types, nulls, 1 vs 1.0,
+    /// huge ints and non-array attributes: prepared must equal scalar,
+    /// including the exact error message.
+    #[test]
+    fn prepared_equals_scalar_on_type_and_numeric_edge_cases() {
+        let scalars = vec![
+            json!(null),
+            json!(true),
+            json!(false),
+            json!("a"),
+            json!("b"),
+            json!(1),
+            json!(1.0),
+            json!(1.5),
+            json!(-3),
+            json!(9007199254740993i64),
+            json!(u64::MAX),
+        ];
+        let mut values = scalars.clone();
+        values.push(json!([]));
+        values.push(json!({"k": 1}));
+        values.push(json!([null]));
+        values.push(json!(["a", "b"]));
+        values.push(json!([1, 2]));
+        values.push(json!([1.0, 2.5]));
+        values.push(json!([true, "a"]));
+        values.push(json!([[1]]));
+        values.push(json!([9007199254740993i64, 1.5]));
+        let mut lists: Vec<Value> = vec![
+            json!([]),
+            json!([null]),
+            json!(["a", "b"]),
+            json!(["a", null]),
+            json!([1, 2]),
+            json!([1.0]),
+            json!([1, 1.0]),
+            json!([1.5, 2.5]),
+            json!([true]),
+            json!([true, false]),
+            json!(["a", 1]),
+            json!([1, true]),
+            json!([9007199254740993i64]),
+            json!([9007199254740993i64, 1.5]),
+            json!([u64::MAX, -3]),
+        ];
+        lists.push(json!([null, null]));
+        let mut filters = Vec::new();
+        for op in ["In", "NotIn", "ContainsAny", "NotContainsAny"] {
+            for l in &lists {
+                filters.push(json!(["x", op, l]));
+            }
+        }
+        for op in ["Eq", "NotEq", "Contains", "NotContains"] {
+            for t in &scalars {
+                filters.push(json!(["x", op, t]));
+            }
+        }
+        for op in ["Gt", "Gte", "Lt", "Lte"] {
+            for t in [
+                json!(1),
+                json!(1.0),
+                json!(1.5),
+                json!("a"),
+                json!(9007199254740993i64),
+            ] {
+                filters.push(json!(["x", op, t]));
+            }
+        }
+        // Logical wrappers: errors in non-short-circuited children still surface.
+        filters.push(json!(["And", [["x", "Eq", 1], ["x", "In", ["a"]]]]));
+        filters.push(json!([
+            "Or",
+            [["x", "Eq", "a"], ["Not", ["x", "In", [1, true]]]]
+        ]));
+        filters.push(json!(["And", []]));
+        filters.push(json!(["Or", []]));
+        let mut rows: Vec<Value> = values.iter().map(|v| json!({"x": v})).collect();
+        rows.push(json!({}));
+        for f in &filters {
+            let prepared = PreparedFilter::new(f).unwrap();
+            for r in &rows {
+                let s = matches_filter(r, f).map_err(|e| e.to_string());
+                let p = prepared.matches(r).map_err(|e| e.to_string());
+                assert_eq!(s, p, "row {r} filter {f}");
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_rejects_invalid_filters_like_scalar() {
+        for f in [
+            json!(["x", "Bogus", 1]),
+            json!(["x", "In", [[1]]]),
+            json!(["x", "In", 1]),
+            json!(["vector", "Eq", 1]),
+            json!("x"),
+            json!(["Not"]),
+        ] {
+            let s = matches_filter(&json!({}), &f).map_err(|e| e.to_string());
+            let p = PreparedFilter::new(&f)
+                .map(|_| true)
+                .map_err(|e| e.to_string());
+            assert_eq!(s.is_err(), p.is_err(), "{f}");
+            assert_eq!(s.unwrap_err(), p.unwrap_err());
+        }
+    }
+}

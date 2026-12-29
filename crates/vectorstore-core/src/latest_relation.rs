@@ -210,15 +210,11 @@ impl LatestRequest {
         })
         .to_string();
         if let Some(filter) = &self.filters {
-            relation.rows = relation
-                .rows
-                .into_iter()
-                .filter_map(|row| match matches_filter(&row, filter) {
-                    Ok(true) => Some(Ok(row)),
-                    Ok(false) => None,
-                    Err(e) => Some(Err(e)),
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let mut kept = Vec::new();
+            let mut batches =
+                FilteredRows::new(std::mem::take(&mut relation.rows).into_iter(), filter)?;
+            while batches.next_batch(&mut kept)? != 0 {}
+            relation.rows = kept;
         }
         let totals = aggregate(&relation.rows, &self.aggregate_by)?;
         let mut grouped = BTreeMap::new();
@@ -562,6 +558,283 @@ pub fn matches_filter(row: &Value, filter: &Value) -> Result<bool> {
     validate_filter(filter, 0)?;
     evaluate_filter(row, filter)
 }
+/// Rows evaluated per batch by [`FilteredRows::next_batch`] and the batched join.
+pub const FILTER_BATCH: usize = 1024;
+
+/// Evaluate `filter` for every row in `rows`, writing one verdict per row into
+/// `out` (cleared first). Same verdicts and same first error (in row order) as
+/// calling [`matches_filter`] per row, without re-validating or re-parsing the
+/// filter per row.
+pub fn matches_filter_batch(
+    rows: &[Value],
+    filter: &PreparedFilter,
+    out: &mut Vec<bool>,
+) -> Result<()> {
+    out.clear();
+    out.reserve(rows.len());
+    for row in rows {
+        out.push(filter.matches(row)?);
+    }
+    Ok(())
+}
+
+/// Batched filter over an owned row iterator: `next_batch` drains up to
+/// [`FILTER_BATCH`] input rows and appends the matching ones, in input order,
+/// to a caller-owned reusable buffer.
+pub struct FilteredRows<I: Iterator<Item = Value>> {
+    rows: I,
+    filter: PreparedFilter,
+    scratch: Vec<Value>,
+    verdicts: Vec<bool>,
+}
+
+impl<I: Iterator<Item = Value>> FilteredRows<I> {
+    pub fn new(rows: I, filter: &Value) -> Result<Self> {
+        Ok(Self {
+            rows,
+            filter: PreparedFilter::new(filter)?,
+            scratch: Vec::with_capacity(FILTER_BATCH),
+            verdicts: Vec::with_capacity(FILTER_BATCH),
+        })
+    }
+    /// Appends matching rows to `buf` and returns the number of input rows
+    /// consumed (0 means exhausted). A batch may append fewer rows than it
+    /// consumed, or none.
+    pub fn next_batch(&mut self, buf: &mut Vec<Value>) -> Result<usize> {
+        self.scratch.clear();
+        self.scratch.extend(self.rows.by_ref().take(FILTER_BATCH));
+        let n = self.scratch.len();
+        matches_filter_batch(&self.scratch, &self.filter, &mut self.verdicts)?;
+        for (row, keep) in self.scratch.drain(..).zip(&self.verdicts) {
+            if *keep {
+                buf.push(row);
+            }
+        }
+        Ok(n)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Op {
+    Eq,
+    NotEq,
+    In,
+    NotIn,
+    Contains,
+    NotContains,
+    ContainsAny,
+    NotContainsAny,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+}
+
+/// Pre-indexed scalar targets. `lookup` answers "does `equal(v, t)` hold for
+/// any target" without error only when that is provably identical to the
+/// scalar loop; otherwise it returns `None` and callers fall back to the scalar
+/// evaluator, which produces the exact verdict or error.
+struct TargetSet {
+    has_null: bool,
+    n_str: usize,
+    n_bool: usize,
+    n_num: usize,
+    n_float: usize,
+    strings: std::collections::HashSet<String>,
+    bools: [bool; 2],
+    ints: std::collections::HashSet<i128>,
+}
+
+fn as_int(n: &serde_json::Number) -> Option<i128> {
+    n.as_i64()
+        .map(i128::from)
+        .or_else(|| n.as_u64().map(i128::from))
+}
+
+impl TargetSet {
+    fn new<'a>(targets: impl Iterator<Item = &'a Value>) -> Self {
+        let mut set = Self {
+            has_null: false,
+            n_str: 0,
+            n_bool: 0,
+            n_num: 0,
+            n_float: 0,
+            strings: Default::default(),
+            bools: [false; 2],
+            ints: Default::default(),
+        };
+        for t in targets {
+            match t {
+                Value::Null => set.has_null = true,
+                Value::String(s) => {
+                    set.n_str += 1;
+                    set.strings.insert(s.clone());
+                }
+                Value::Bool(b) => {
+                    set.n_bool += 1;
+                    set.bools[*b as usize] = true;
+                }
+                Value::Number(n) => {
+                    set.n_num += 1;
+                    match as_int(n) {
+                        Some(i) => {
+                            set.ints.insert(i);
+                        }
+                        None => set.n_float += 1,
+                    }
+                }
+                // Rejected by validate_filter.
+                _ => set.n_float += 1,
+            }
+        }
+        set
+    }
+    /// `Some(found)` iff no target comparison against `v` can error.
+    fn lookup(&self, v: &Value) -> Option<bool> {
+        match v {
+            Value::Null => Some(self.has_null),
+            Value::String(s) if self.n_bool + self.n_num == 0 => Some(self.strings.contains(s)),
+            Value::Bool(b) if self.n_str + self.n_num == 0 => Some(self.bools[*b as usize]),
+            Value::Number(n) if self.n_str + self.n_bool == 0 && self.n_float == 0 => {
+                as_int(n).map(|i| self.ints.contains(&i))
+            }
+            _ => None,
+        }
+    }
+}
+
+enum Node {
+    Not(Box<Node>),
+    And(Vec<Node>),
+    Or(Vec<Node>),
+    Leaf {
+        field: String,
+        op: Op,
+        target: Value,
+        /// Present for Eq/NotEq/In/NotIn/Contains*/ContainsAny*.
+        set: Option<TargetSet>,
+    },
+}
+
+/// A filter validated and parsed once: operators are resolved to an enum and
+/// target lists are indexed into hash sets. Verdicts and errors are identical
+/// to [`matches_filter`].
+pub struct PreparedFilter(Node);
+
+impl PreparedFilter {
+    pub fn new(filter: &Value) -> Result<Self> {
+        validate_filter(filter, 0)?;
+        Ok(Self(Self::build(filter)))
+    }
+    fn build(f: &Value) -> Node {
+        // Already validated.
+        let a = f.as_array().expect("validated filter");
+        if a.len() == 2 {
+            return match a[0].as_str() {
+                Some("Not") => Node::Not(Box::new(Self::build(&a[1]))),
+                kind => {
+                    let kids = a[1]
+                        .as_array()
+                        .expect("validated logical filter")
+                        .iter()
+                        .map(Self::build)
+                        .collect();
+                    if kind == Some("And") {
+                        Node::And(kids)
+                    } else {
+                        Node::Or(kids)
+                    }
+                }
+            };
+        }
+        let op = match a[1].as_str().expect("validated operator") {
+            "Eq" => Op::Eq,
+            "NotEq" => Op::NotEq,
+            "In" => Op::In,
+            "NotIn" => Op::NotIn,
+            "Contains" => Op::Contains,
+            "NotContains" => Op::NotContains,
+            "ContainsAny" => Op::ContainsAny,
+            "NotContainsAny" => Op::NotContainsAny,
+            "Gt" => Op::Gt,
+            "Gte" => Op::Gte,
+            "Lt" => Op::Lt,
+            _ => Op::Lte,
+        };
+        let set = match op {
+            Op::Gt | Op::Gte | Op::Lt | Op::Lte => None,
+            Op::In | Op::NotIn | Op::ContainsAny | Op::NotContainsAny => Some(TargetSet::new(
+                a[2].as_array().expect("validated list").iter(),
+            )),
+            _ => Some(TargetSet::new(std::iter::once(&a[2]))),
+        };
+        Node::Leaf {
+            field: a[0].as_str().expect("validated field").into(),
+            op,
+            target: a[2].clone(),
+            set,
+        }
+    }
+    pub fn matches(&self, row: &Value) -> Result<bool> {
+        Self::eval(&self.0, row)
+    }
+    fn eval(node: &Node, row: &Value) -> Result<bool> {
+        match node {
+            Node::Not(n) => Ok(!Self::eval(n, row)?),
+            Node::And(kids) | Node::Or(kids) => {
+                let and = matches!(node, Node::And(_));
+                let mut result = and;
+                // Evaluate every child, including type errors in otherwise short-circuited terms.
+                for child in kids {
+                    let value = Self::eval(child, row)?;
+                    result = if and {
+                        result && value
+                    } else {
+                        result || value
+                    };
+                }
+                Ok(result)
+            }
+            Node::Leaf {
+                field,
+                op,
+                target,
+                set,
+            } => {
+                let value = attr(row, field);
+                if let Some(set) = set {
+                    if let Some(found) = Self::fast_leaf(value, *op, set) {
+                        return Ok(found);
+                    }
+                }
+                eval_leaf(value, *op, target)
+            }
+        }
+    }
+    fn fast_leaf(value: &Value, op: Op, set: &TargetSet) -> Option<bool> {
+        match op {
+            Op::Eq | Op::In => set.lookup(value),
+            Op::NotEq | Op::NotIn => set.lookup(value).map(|f| !f),
+            Op::Contains | Op::ContainsAny | Op::NotContains | Op::NotContainsAny => {
+                let mut found = false;
+                if !value.is_null() {
+                    // No short circuit: any element that could error forces the
+                    // scalar path so the error matches exactly.
+                    for v in value.as_array()? {
+                        found |= set.lookup(v)?;
+                    }
+                }
+                Some(if matches!(op, Op::NotContains | Op::NotContainsAny) {
+                    !found
+                } else {
+                    found
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 fn equal(a: &Value, b: &Value) -> Result<bool> {
     if a.is_null() || b.is_null() {
         return Ok(a.is_null() && b.is_null());
@@ -591,26 +864,43 @@ fn evaluate_filter(row: &Value, f: &Value) -> Result<bool> {
         };
     }
     let value = attr(row, a[0].as_str().ok_or("invalid field")?);
-    let target = &a[2];
-    let op = a[1].as_str().ok_or("invalid operator")?;
+    let op = match a[1].as_str().ok_or("invalid operator")? {
+        "Eq" => Op::Eq,
+        "NotEq" => Op::NotEq,
+        "In" => Op::In,
+        "NotIn" => Op::NotIn,
+        "Contains" => Op::Contains,
+        "NotContains" => Op::NotContains,
+        "ContainsAny" => Op::ContainsAny,
+        "NotContainsAny" => Op::NotContainsAny,
+        "Gt" => Op::Gt,
+        "Gte" => Op::Gte,
+        "Lt" => Op::Lt,
+        "Lte" => Op::Lte,
+        _ => return Err("invalid comparison".into()),
+    };
+    eval_leaf(value, op, &a[2])
+}
+fn eval_leaf(value: &Value, op: Op, target: &Value) -> Result<bool> {
     match op {
-        "Eq" => equal(value, target),
-        "NotEq" => Ok(!equal(value, target)?),
-        "In" | "NotIn" => {
+        Op::Eq => equal(value, target),
+        Op::NotEq => Ok(!equal(value, target)?),
+        Op::In | Op::NotIn => {
             let mut found = false;
             for t in target.as_array().ok_or("invalid In")? {
                 found |= equal(value, t)?;
             }
-            Ok(if op == "In" { found } else { !found })
+            Ok(if op == Op::In { found } else { !found })
         }
-        "Contains" | "NotContains" | "ContainsAny" | "NotContainsAny" => {
+        Op::Contains | Op::NotContains | Op::ContainsAny | Op::NotContainsAny => {
+            let any = matches!(op, Op::ContainsAny | Op::NotContainsAny);
             let mut found = false;
             if !value.is_null() {
                 for v in value
                     .as_array()
                     .ok_or("Contains requires array attribute")?
                 {
-                    if op.ends_with("Any") {
+                    if any {
                         for t in target.as_array().ok_or("invalid ContainsAny")? {
                             found |= equal(v, t)?;
                         }
@@ -619,17 +909,20 @@ fn evaluate_filter(row: &Value, f: &Value) -> Result<bool> {
                     }
                 }
             }
-            Ok(if op.starts_with("Not") { !found } else { found })
+            Ok(if matches!(op, Op::NotContains | Op::NotContainsAny) {
+                !found
+            } else {
+                found
+            })
         }
         _ if value.is_null() => Ok(false),
         _ => {
             let c = compare_scalar(value, target)?;
             Ok(match op {
-                "Gt" => c.is_gt(),
-                "Gte" => c.is_ge(),
-                "Lt" => c.is_lt(),
-                "Lte" => c.is_le(),
-                _ => return Err("invalid comparison".into()),
+                Op::Gt => c.is_gt(),
+                Op::Gte => c.is_ge(),
+                Op::Lt => c.is_lt(),
+                _ => c.is_le(),
             })
         }
     }
@@ -648,14 +941,14 @@ pub fn join_selected(
     if !local.complete || !foreign.complete {
         return Err("join requires complete relations".into());
     }
-    validate_filter(foreign_filter, 0)?;
+    let prepared = PreparedFilter::new(foreign_filter)?;
     let mut members = std::collections::HashSet::new();
     for row in &foreign.rows {
         let key = attr(row, foreign_key);
         if key.is_null() {
             return Err("foreign join key is missing".into());
         }
-        if matches_filter(row, foreign_filter)? {
+        if prepared.matches(row)? {
             members.insert(key.to_string());
         }
     }

@@ -286,6 +286,9 @@ pub struct LayerMetrics {
     rerank_tokens_total: IntCounterVec,
     rerank_degraded_total: IntCounterVec,
     query_router_total: IntCounterVec,
+    recall_at_k: HistogramVec,
+    recall_regressions_total: IntCounterVec,
+    recall_dropped_total: IntCounterVec,
     agent_query_total: IntCounterVec,
     agent_query_duration: HistogramVec,
     agent_turns: HistogramVec,
@@ -594,6 +597,25 @@ impl LayerMetrics {
             "hevlayer_query_router_decisions_total",
             "Query router decisions by namespace, chosen route, and whether the route executed (false = vectorless deferral).",
             &["namespace", "store_kind", "route", "executed"],
+        );
+        let recall_at_k = histogram(
+            &registry,
+            "hevlayer_live_recall_at_k",
+            "Live recall@k of sampled production queries, measured against an exact scan of the same namespace and filters.",
+            &["namespace"],
+            vec![0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.98, 0.99, 1.0],
+        );
+        let recall_regressions_total = counter(
+            &registry,
+            "hevlayer_live_recall_regressions_total",
+            "Sampled queries whose live recall@k fell below the configured threshold.",
+            &["namespace"],
+        );
+        let recall_dropped_total = counter(
+            &registry,
+            "hevlayer_live_recall_dropped_samples_total",
+            "Recall samples dropped because the bounded sampler queue was full.",
+            &["namespace"],
         );
         let agent_query_total = counter(
             &registry,
@@ -996,6 +1018,9 @@ impl LayerMetrics {
             rerank_tokens_total,
             rerank_degraded_total,
             query_router_total,
+            recall_at_k,
+            recall_regressions_total,
+            recall_dropped_total,
             agent_query_total,
             agent_query_duration,
             agent_turns,
@@ -1284,6 +1309,25 @@ impl LayerMetrics {
         let store_kind = self.store_kind();
         self.rerank_degraded_total
             .with_label_values(&[namespace.as_str(), store_kind.as_str(), reason])
+            .inc();
+    }
+
+    pub fn observe_recall(&self, namespace: &str, recall: f64, below_threshold: bool) {
+        let namespace = self.labels.namespace(namespace);
+        self.recall_at_k
+            .with_label_values(&[namespace.as_str()])
+            .observe(recall);
+        if below_threshold {
+            self.recall_regressions_total
+                .with_label_values(&[namespace.as_str()])
+                .inc();
+        }
+    }
+
+    pub fn observe_recall_dropped(&self, namespace: &str) {
+        let namespace = self.labels.namespace(namespace);
+        self.recall_dropped_total
+            .with_label_values(&[namespace.as_str()])
             .inc();
     }
 

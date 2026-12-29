@@ -274,7 +274,7 @@ impl Request {
     }
 }
 
-struct Context {
+pub(super) struct Context {
     state: Arc<AppState>,
     ns: String,
     uri: Uri,
@@ -306,7 +306,7 @@ async fn decode(response: Response) -> Result<(HeaderMap, Value), AppError> {
 }
 
 impl Context {
-    async fn execute(&self, body: Value) -> Result<(HeaderMap, Value), AppError> {
+    pub(super) async fn execute(&self, body: Value) -> Result<(HeaderMap, Value), AppError> {
         let response = query::query(
             State(self.state.clone()),
             Path(self.ns.clone()),
@@ -346,6 +346,45 @@ impl Context {
     }
 }
 
+pub(super) fn max_window() -> u32 {
+    std::env::var("LAYER_QUERY_MAX_WINDOW")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(1000)
+}
+impl Context {
+    pub(super) fn new(
+        state: Arc<AppState>,
+        ns: String,
+        headers: HeaderMap,
+        auth: Option<Extension<AuthenticatedApiKey>>,
+        grant: Option<Extension<CallerGrant>>,
+        window: u32,
+    ) -> Result<Self, AppError> {
+        let uri = format!("/v2/namespaces/{ns}/query")
+            .parse()
+            .map_err(|_| invalid("invalid namespace"))?;
+        Ok(Context {
+            state,
+            ns,
+            uri,
+            headers,
+            auth,
+            grant,
+            window,
+        })
+    }
+
+    // SQL receives rows before wire encoding and applies its own projection.
+    pub(super) async fn page(&self, input: Value, schema: &Value) -> Result<Page, AppError> {
+        let req: Request = serde_json::from_value(input).map_err(|e| invalid(e.to_string()))?;
+        let plan = req.plan(&self.ns, self.window, &self.state)?;
+        let (_, mut raw) = self.single(&plan).await?;
+        self.prepare_rows(&plan, &mut raw, Some(schema)).await
+    }
+}
+
 pub(super) async fn run(
     State(state): State<Arc<AppState>>,
     Path(ns): Path<String>,
@@ -355,23 +394,8 @@ pub(super) async fn run(
     Json(mut input): Json<Value>,
 ) -> Result<Response, AppError> {
     let started = Instant::now();
-    let window = std::env::var("LAYER_QUERY_MAX_WINDOW")
-        .ok()
-        .and_then(|v| v.parse::<u32>().ok())
-        .filter(|n| *n > 0)
-        .unwrap_or(1000);
-    let uri = format!("/v2/namespaces/{ns}/query")
-        .parse()
-        .map_err(|_| invalid("invalid namespace"))?;
-    let ctx = Context {
-        state,
-        ns,
-        uri,
-        headers,
-        auth,
-        grant,
-        window,
-    };
+    let window = max_window();
+    let ctx = Context::new(state, ns, headers, auth, grant, window)?;
     let multi = input.get("queries").is_some();
     let inputs = if multi {
         let obj = input.as_object_mut().unwrap();
@@ -460,8 +484,19 @@ pub(super) async fn run(
     Ok((headers, Json(result)).into_response())
 }
 
+pub(super) struct Page {
+    pub rows: Vec<Value>,
+    pub pagination: Value,
+    schema: Option<Value>,
+}
+
 impl Context {
-    async fn finish(&self, p: Plan, mut raw: Value, started: Instant) -> Result<Value, AppError> {
+    async fn prepare_rows(
+        &self,
+        p: &Plan,
+        raw: &mut Value,
+        schema: Option<&Value>,
+    ) -> Result<Page, AppError> {
         let req = &p.req;
         let mut rows = raw
             .get_mut("rows")
@@ -469,6 +504,9 @@ impl Context {
             .map(std::mem::take)
             .ok_or_else(|| AppError::Upstream("missing query rows".into()))?;
         let mut schemas = BTreeMap::new();
+        if let Some(schema) = schema {
+            schemas.insert(self.ns.clone(), schema.clone());
+        }
         let mut ids: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for row in &mut rows {
             if p.search {
@@ -493,7 +531,7 @@ impl Context {
             }
         }
         if !p.search && req.rerank.is_some() {
-            self.rerank(&p, &mut rows, schemas.get(&self.ns)).await?;
+            self.rerank(p, &mut rows, schemas.get(&self.ns)).await?;
         }
         let end = req.offset as usize + req.limit as usize;
         // Ranked clients without a continuation signal only tell us whether
@@ -574,7 +612,21 @@ impl Context {
                             .is_none_or(|names| names.contains(name)))
             });
         }
-        let mut result = encode(rows, req.format, schemas.get(&self.ns));
+        Ok(Page {
+            rows,
+            pagination,
+            schema: schemas.remove(&self.ns),
+        })
+    }
+
+    async fn finish(&self, p: Plan, mut raw: Value, started: Instant) -> Result<Value, AppError> {
+        let req = &p.req;
+        let Page {
+            rows,
+            pagination,
+            schema,
+        } = self.prepare_rows(&p, &mut raw, None).await?;
+        let mut result = encode(rows, req.format, schema.as_ref());
         result["pagination"] = pagination;
         if !req.facets.is_empty() {
             result["facets"] = self.facets(req).await?
@@ -606,7 +658,6 @@ impl Context {
         rows: &mut [Value],
         schema: Option<&Value>,
     ) -> Result<(), AppError> {
-        use crate::rerank::*;
         let text = p
             .req
             .query
@@ -614,6 +665,16 @@ impl Context {
             .or_else(|| p.body["rank_by"][2].as_str())
             .filter(|s| !s.trim().is_empty())
             .ok_or_else(|| invalid("rerank requires query text"))?;
+        self.rerank_rows(text, rows, schema).await
+    }
+
+    pub(super) async fn rerank_rows(
+        &self,
+        text: &str,
+        rows: &mut [Value],
+        schema: Option<&Value>,
+    ) -> Result<(), AppError> {
+        use crate::rerank::*;
         let runtime = &self.state.search.rerank;
         let missing = || invalid("rerank is not configured");
         let provider = runtime.provider().ok_or_else(missing)?;
@@ -679,26 +740,7 @@ fn encode(mut rows: Vec<Value>, format: Format, schema: Option<&Value>) -> Value
     let mut columns = Vec::new();
     for name in std::iter::once("id".to_string()).chain(names) {
         let field = schema.map(|s| &s[&name]).unwrap_or(&Value::Null);
-        let ty = field["type"]
-            .as_str()
-            .or_else(|| field.as_str())
-            .unwrap_or_else(
-                || match rows.iter().map(|r| &r[&name]).find(|v| !v.is_null()) {
-                    Some(Value::String(_)) => "string",
-                    Some(Value::Bool(_)) => "bool",
-                    Some(Value::Number(n)) if n.is_u64() => "uint64",
-                    Some(Value::Number(n)) if n.is_i64() => "int64",
-                    Some(Value::Number(_)) => "float64",
-                    Some(Value::Array(_)) => "array",
-                    Some(Value::Object(_)) => "object",
-                    _ => "null",
-                },
-            );
-        let ty = match ty {
-            "uint" => "uint64",
-            "int" => "int64",
-            other => other,
-        };
+        let ty = column_type(field, &rows, &name);
         let mut col = json!({"name":name,"type":ty});
         if matches!(format, Format::Columnar) {
             col["values"] = Value::Array(
@@ -715,4 +757,27 @@ fn encode(mut rows: Vec<Value>, format: Format, schema: Option<&Value>) -> Value
         result["rows"] = Value::Array(rows)
     }
     result
+}
+
+pub(super) fn column_type<'a>(field: &'a Value, rows: &[Value], name: &str) -> &'a str {
+    let ty = field["type"]
+        .as_str()
+        .or_else(|| field.as_str())
+        .unwrap_or_else(
+            || match rows.iter().map(|r| &r[name]).find(|v| !v.is_null()) {
+                Some(Value::String(_)) => "string",
+                Some(Value::Bool(_)) => "bool",
+                Some(Value::Number(n)) if n.is_u64() => "uint64",
+                Some(Value::Number(n)) if n.is_i64() => "int64",
+                Some(Value::Number(_)) => "float64",
+                Some(Value::Array(_)) => "array",
+                Some(Value::Object(_)) => "object",
+                _ => "null",
+            },
+        );
+    match ty {
+        "uint" => "uint64",
+        "int" => "int64",
+        other => other,
+    }
 }

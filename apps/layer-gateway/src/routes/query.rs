@@ -647,6 +647,30 @@ pub(crate) async fn run_query_leg(
         }
     };
 
+    // Zero-cost when `LAYER_RECALL_SAMPLE_RATE` is 0; otherwise one atomic
+    // plus a non-blocking `try_send` for sampled queries. Sharded namespaces
+    // and `rank_by` queries have no single exact scan to compare against.
+    if config.shard_count.is_none() && request.rank_by.is_none() {
+        if let Some(vector) = request.vector.as_deref() {
+            let top_k = request.top_k as usize;
+            state.recall.maybe_sample(
+                namespace,
+                vector,
+                top_k,
+                || {
+                    // Verify against the stable cut so writes landing after
+                    // the live query do not read as lost recall.
+                    compose_read_filter(
+                        base_filter.as_ref(),
+                        config.temporal_filter.as_ref(),
+                        config.watermark,
+                    )
+                },
+                || results.iter().take(top_k).map(|r| r.id.clone()).collect(),
+            );
+        }
+    }
+
     state.metrics.observe_query(
         DIRECT_PIPELINE_ID,
         namespace,

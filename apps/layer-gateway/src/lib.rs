@@ -46,6 +46,7 @@ pub mod namespace_purge;
 pub mod pipeline;
 #[cfg(feature = "pro")]
 pub mod pipeline_segments;
+pub mod recall;
 pub mod rerank;
 pub mod routes;
 pub mod server;
@@ -114,6 +115,8 @@ pub struct AppState {
     pub draining: Arc<AtomicBool>,
     pub drain_marker_path: PathBuf,
     pub metrics: Arc<LayerMetrics>,
+    /// Continuous live-recall sampler (`LAYER_RECALL_SAMPLE_RATE`).
+    pub recall: Arc<recall::RecallSampler>,
     pub telemetry: Arc<TelemetryCounters>,
     pub turbopuffer: Option<Arc<dyn TurbopufferClient>>,
     pub worker_embedders: Arc<embedding::worker::WorkerEmbedders>,
@@ -1336,6 +1339,10 @@ pub fn build_router_with_mcp(state: Arc<AppState>, mcp: Option<Arc<mcp::McpRegis
         .route(
             "/v2/namespaces/{namespace}/metadata",
             get(routes::metadata::get_namespace_metadata),
+        )
+        .route(
+            "/v2/namespaces/{namespace}/recall",
+            get(routes::recall::get_namespace_recall),
         )
         // Production vector batches are commonly 10k rows. CLIP vectors in JSON
         // are large enough to exceed axum's small default body limit.
