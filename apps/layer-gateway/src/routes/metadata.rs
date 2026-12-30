@@ -116,7 +116,6 @@ pub async fn get_namespace_metadata(
         }
         None => None,
     };
-    #[allow(unused_mut)]
     let mut layer = json!({
         "stable_as_of": state.consistency.get(&namespace),
         "is_stable": matches!(
@@ -133,6 +132,10 @@ pub async fn get_namespace_metadata(
         "shard_lag_rows": init.shard_lag_rows,
         "scatter_gather_active": init.scatter_gather_active,
     });
+    // Preserve the store's live indexing signal alongside gateway readiness.
+    if let Some(indexing) = body.get_mut("layer").and_then(|l| l.get_mut("indexing")) {
+        layer["indexing"] = indexing.take();
+    }
     #[cfg(feature = "pro")]
     if let Some(stats) = field_stats {
         layer["field_stats"] = stats;

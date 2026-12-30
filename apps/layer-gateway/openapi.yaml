@@ -5028,10 +5028,10 @@ components:
           description: Top-level attribute names from the upstream schema.
     IndexState:
       type: object
-      description: 'Turbopuffer''s `index` metadata object, passed through verbatim.
-        The raw upstream per-fetch signal of how caught up indexing is. Namespace
-        list rows derive `is_stable` and `stable_as_of_ms` from this same metadata
-        fetch. Additional upstream sub-fields ride through unmodified.
+      description: 'When `layer.indexing` is present, the index is updating if either
+        lexical or vector indexing is active. The gateway passes Turbopuffer''s `index`
+        through unchanged, including additional fields. Namespace list rows derive
+        `is_stable` and `stable_as_of_ms` from the same metadata fetch.
 
         '
       additionalProperties: true
@@ -5050,10 +5050,11 @@ components:
           - integer
           - 'null'
           format: int64
-          description: 'Bytes written to the namespace''s write-ahead log but not
-            yet indexed. Present only when `status == "updating"` (Turbopuffer omits
-            it once caught up). Unindexed data is still searched by queries, so a
-            non-zero value means "behind, but serving" — watch it fall to confirm
+          description: 'With `layer.indexing`, this is zero when caught up and null
+            during indexing. On Turbopuffer, bytes written to the namespace''s write-ahead
+            log but not yet indexed. Present only when `status == "updating"` (Turbopuffer
+            omits it once caught up). Unindexed data is still searched by queries,
+            so a non-zero value means "behind, but serving" — watch it fall to confirm
             indexing is draining rather than wedged.
 
             '
@@ -5272,10 +5273,80 @@ components:
           - clouddrive
         pipeline:
           type: string
+    NamespaceIndexing:
+      type: object
+      description: Live writer and vector build activity. Missing engine counters
+        count as zero.
+      required:
+      - lexical
+      - vector
+      properties:
+        lexical:
+          "$ref": "#/components/schemas/LexicalIndexing"
+        vector:
+          "$ref": "#/components/schemas/VectorIndexing"
+    LexicalIndexing:
+      type: object
+      description: Updating if any collection counter is nonzero across shards.
+      required:
+      - status
+      - active_inverters
+      - uncommitted_segments
+      - pending_merges
+      - retained_delete_bytes
+      properties:
+        status:
+          type: string
+          enum:
+          - updating
+          - up-to-date
+        active_inverters:
+          type: integer
+          format: int64
+          description: Busy and flushing inverters.
+        uncommitted_segments:
+          type: integer
+          format: int64
+          description: Sum of positive differences between total and committed segments
+            per shard.
+        pending_merges:
+          type: integer
+          format: int64
+          description: Queued and running merges.
+        retained_delete_bytes:
+          type: integer
+          format: int64
+          description: Bytes of delete packets retained by writers.
+    VectorIndexing:
+      type: object
+      description: Updating while builds are in flight.
+      required:
+      - status
+      - builds_in_flight
+      - unindexed_docs
+      properties:
+        status:
+          type: string
+          enum:
+          - updating
+          - up-to-date
+        builds_in_flight:
+          type: integer
+          format: int64
+          description: Node-wide service.vector_build.in_flight for vector namespaces,
+            zero otherwise.
+        unindexed_docs:
+          type:
+          - integer
+          - 'null'
+          format: int64
+          description: Null when the backend cannot measure document lag.
     NamespaceMetadataLayer:
       type: object
       description: Gateway-computed namespace freshness and readiness signals.
       properties:
+        indexing:
+          "$ref": "#/components/schemas/NamespaceIndexing"
         sync:
           description: Omitted until a source reports; absence means unknown. Uses
             namespace read authorization.

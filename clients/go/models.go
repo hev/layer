@@ -1514,7 +1514,27 @@ type NamespaceSyncHealth struct {
 	Pipeline string `json:"pipeline"`
 }
 
+type NamespaceIndexing struct {
+	Lexical LexicalIndexing `json:"lexical"`
+	Vector VectorIndexing `json:"vector"`
+}
+
+type LexicalIndexing struct {
+	Status string `json:"status"`
+	ActiveInverters int64 `json:"active_inverters"`
+	UncommittedSegments int64 `json:"uncommitted_segments"`
+	PendingMerges int64 `json:"pending_merges"`
+	RetainedDeleteBytes int64 `json:"retained_delete_bytes"`
+}
+
+type VectorIndexing struct {
+	Status string `json:"status"`
+	BuildsInFlight int64 `json:"builds_in_flight"`
+	UnindexedDocs *int64 `json:"unindexed_docs"`
+}
+
 type NamespaceMetadataLayer struct {
+	Indexing NamespaceIndexing `json:"indexing,omitempty"`
 	Sync NamespaceSyncHealth `json:"sync,omitempty"`
 	Title string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`
