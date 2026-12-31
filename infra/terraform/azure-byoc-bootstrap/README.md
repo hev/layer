@@ -124,7 +124,7 @@ Design source: Managed BYOC memo, board #92 (2026-12-10). Docs reviewed:
 
 ## Teleport Azure join
 
-The reviewed `scripts/teleport-azure-join.sh` uses Teleport CE **18.7.6**, with
+The reviewed `scripts/teleport-azure-join.sh` uses Teleport CE **18.11.10**, with
 HTTPS-only downloads (including redirects) and release-sidecar SHA256 checking.
 It supports amd64 and arm64. The rule name is public metadata, not a static join
 secret. Teleport obtains short-lived Azure identity proof from IMDS at runtime;
@@ -172,7 +172,9 @@ or cloud-init. Runtime Teleport identity keys are kept on the VM's disk.
 
 The default is [`Standard_B2ts_v2` (1 GiB RAM)](https://learn.microsoft.com/azure/virtual-machines/sizes/general-purpose/bsv2-series); choose `Standard_B2ls_v2` when
 4 GiB RAM is needed for the CLI/tooling workload. Confirm SKU availability and
-sizing in the customer region. Deallocate the jump VM through the Azure portal
+sizing in the customer region. If `Standard_B2ts_v2` has zero default quota, or `B1s`/`B2s` are
+capacity-restricted in a region (for example `eastus2`), `Standard_D2as_v7` is a
+verified fallback; the `variables.tf` default stays `Standard_B2ts_v2`. Deallocate the jump VM through the Azure portal
 when idle to stop compute billing; merely shutting down the guest is insufficient.
 Deallocation interrupts Teleport access; an authorized customer must start the VM
 through the portal before operators reconnect. Disk, NAT Gateway, public IP and
