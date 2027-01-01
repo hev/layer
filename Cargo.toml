@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
   "apps/layer-gateway",
+  "crates/layer-archive",
   "crates/layer-original",
   "crates/layer-sql",
   "crates/metrics-catalog",

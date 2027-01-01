@@ -36,6 +36,10 @@ For read-only operational inspection, prefer:
     layer -o json udf list
     layer -o json udf get UDF_ID
 
+`layer up` starts Community Edition on this machine with Docker and needs no
+account or key; `layer down` stops it and keeps the data. `layer down --clean`
+also deletes the data, so confirm first. Both take `--json`.
+
 `layer install` provisions a full AWS environment from a checkout — VPC, EKS,
 IAM/IRSA, S3, ECR via Terraform, then the Helm release. `layer install status`
 and `layer install uninstall` round out the lifecycle. It needs cloud
@@ -48,6 +52,7 @@ watches until the queue drains.
 Confirm the target environment, gateway URL, kube context, and Kubernetes
 namespace before mutating state. Mutating commands include `layer env add`,
 `layer env use`, `layer env rm`, `layer index delete`, `layer install`,
+`layer up`, `layer down`,
 `layer run`, and `layer run --rm`.
 
 Resolve configuration in this order: explicit flags, `LAYER_*` or `HEVLAYER_*`

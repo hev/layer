@@ -1,3 +1,5 @@
+#[cfg(feature = "archive")]
+pub mod archive;
 pub mod blob_uploads;
 mod blob_video;
 pub mod blobs;

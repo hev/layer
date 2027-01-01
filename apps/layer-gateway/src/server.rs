@@ -50,6 +50,65 @@ impl ServerOptions {
     }
 }
 
+fn store_kind(kind: ResolvedVectorStoreKind) -> &'static str {
+    match kind {
+        ResolvedVectorStoreKind::Turbopuffer => "turbopuffer",
+        ResolvedVectorStoreKind::Search => "search",
+        #[cfg(feature = "luxir")]
+        ResolvedVectorStoreKind::Luxir => "luxir",
+    }
+}
+
+/// The index archive runtime, when `LAYER_ARCHIVE_ENABLED=true`. A refused
+/// configuration stops the gateway: an install that asked for an archive must
+/// not run without one.
+#[cfg(feature = "archive")]
+fn compose_archive(
+    config: &Config,
+    engines: HashMap<String, crate::archive::Engine>,
+    default_store: String,
+    namespace_store_refs: Arc<RwLock<HashMap<String, String>>>,
+    object_store: Arc<dyn S3Client>,
+    metrics: Arc<LayerMetrics>,
+) -> Option<Arc<crate::archive::Runtime>> {
+    let archive = crate::archive::Config::from_env()
+        .unwrap_or_else(|error| panic!("index archive configuration refused: {error}"))?;
+    assert!(
+        archive.job_template.is_none(),
+        "LAYER_ARCHIVE_JOB_TEMPLATE is not supported by the open gateway; archive runs execute in process"
+    );
+    let store = crate::archive::open_store(&archive, &config.s3_settings())
+        .unwrap_or_else(|error| panic!("index archive store refused: {error}"));
+    let object_store_uri = match config.object_store_url.as_deref() {
+        Some(url) => vectorstore_core::blob_store::ObjectStoreUrl::parse(url)
+            .ok()
+            .map(|url| url.uri_of("")),
+        None => config
+            .s3_bucket
+            .as_deref()
+            .map(|bucket| format!("s3://{bucket}/")),
+    };
+    let runtime = Arc::new(crate::archive::Runtime::new(
+        archive,
+        store,
+        engines,
+        default_store,
+        namespace_store_refs,
+        object_store,
+        object_store_uri,
+        Some(metrics),
+    ));
+    info!(
+        url = %runtime.config.url,
+        namespaces = ?runtime.config.namespaces,
+        runner = runtime.runner_name(),
+        mode = ?runtime.config.mode,
+        "Index archive enabled (experimental)"
+    );
+    runtime.start_compaction();
+    Some(runtime)
+}
+
 pub async fn run() {
     run_open().await;
 }
@@ -98,17 +157,11 @@ pub async fn run_with_options(options: ServerOptions) {
     let default_store_kind = resolved_stores
         .stores
         .get(&resolved_stores.default_store)
-        .map(|store| match store.kind {
-            ResolvedVectorStoreKind::Turbopuffer => "turbopuffer",
-            ResolvedVectorStoreKind::Search => "search",
-        })
+        .map(|store| store_kind(store.kind))
         .unwrap_or("turbopuffer");
     metrics.set_store_kind(default_store_kind);
 
-    let telemetry_backend_kinds = resolved_stores.stores.values().map(|store| match store.kind {
-        ResolvedVectorStoreKind::Turbopuffer => "turbopuffer".to_string(),
-        ResolvedVectorStoreKind::Search => "search".to_string(),
-    });
+    let telemetry_backend_kinds = resolved_stores.stores.values().map(|store| store_kind(store.kind).to_string());
     if config.telemetry_enabled {
         if let Some(telemetry) = Telemetry::new(
             config.telemetry_endpoint.clone(),
@@ -161,6 +214,11 @@ pub async fn run_with_options(options: ServerOptions) {
                 }
                 client
             }
+            #[cfg(feature = "luxir")]
+            ResolvedVectorStoreKind::Luxir => Arc::new(
+                vectorstore_core::luxir::LuxirClient::new(&store.endpoint_url)
+                    .expect("invalid Luxir endpoint"),
+            ),
             ResolvedVectorStoreKind::Search => Arc::new(HttpSearchClient::new(
                 store.upstream_api_key.as_deref(),
                 &store.endpoint_url,
@@ -174,6 +232,17 @@ pub async fn run_with_options(options: ServerOptions) {
             "VectorStore client initialized"
         );
     }
+    // The archive reads and loads engines directly, one store at a time.
+    #[cfg(feature = "archive")]
+    let archive_engines: HashMap<String, crate::archive::Engine> = resolved_stores
+        .stores
+        .values()
+        .filter_map(|store| {
+            let client = upstream_clients.get(&store.name)?.clone();
+            let kind = store_kind(store.kind).to_string();
+            Some((store.name.clone(), crate::archive::Engine { client, kind }))
+        })
+        .collect();
     let routed: Arc<dyn TurbopufferClient> = Arc::new(RoutingTurbopufferClient::new(
         resolved_stores.default_store.clone(),
         upstream_clients,
@@ -301,7 +370,18 @@ pub async fn run_with_options(options: ServerOptions) {
     let agent_provider: Arc<dyn crate::agent::AgentInferenceProvider> =
         Arc::new(crate::agent::DisabledAgentProvider);
 
+    #[cfg(feature = "archive")]
+    let archive = compose_archive(
+        &config,
+        archive_engines,
+        resolved_stores.default_store.clone(),
+        Arc::clone(&namespace_store_refs),
+        Arc::clone(&s3),
+        Arc::clone(&metrics),
+    );
     let state = Arc::new(AppState {
+        #[cfg(feature = "archive")]
+        archive,
         bundle_max_rows: config.bundle_max_rows,
         worker_embedders: Arc::new(Default::default()),
         draining: Arc::new(AtomicBool::new(false)),

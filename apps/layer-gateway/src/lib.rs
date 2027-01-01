@@ -1,4 +1,8 @@
 pub mod agent;
+// archive:begin
+#[cfg(feature = "archive")]
+pub mod archive;
+// archive:end
 pub mod auth;
 #[cfg(feature = "cdc-capture")]
 pub mod cdc_capture;
@@ -107,6 +111,11 @@ pub struct AppState {
     #[cfg(feature = "pro")]
     pub view_public_key: Option<[u8; 32]>,
     pub views: routes::layer_wire::views::Views,
+    // archive:begin
+    /// The index archive runtime; `None` unless `LAYER_ARCHIVE_ENABLED=true`.
+    #[cfg(feature = "archive")]
+    pub archive: Option<Arc<archive::Runtime>>,
+    // archive:end
     #[cfg(feature = "cdc-capture")]
     pub cdc_capture: Option<Arc<cdc_capture::Runtime>>,
     pub namespace_purges: Arc<namespace_purge::NamespacePurges>,
@@ -960,6 +969,28 @@ pub fn build_router_with_mcp(state: Arc<AppState>, mcp: Option<Arc<mcp::McpRegis
             post(cdc_capture::replay),
         );
 
+    // archive:begin
+    #[cfg(feature = "archive")]
+    if state.archive.is_some() {
+        router = router
+            .route(
+                "/v1/control/archive/exports",
+                post(routes::archive::create_export),
+            )
+            .route(
+                "/v1/control/archive/restores",
+                post(routes::archive::create_restore),
+            )
+            .route(
+                "/v1/control/archive/namespaces/{namespace}",
+                get(routes::archive::get_namespace),
+            )
+            .route(
+                "/v1/control/archive/namespaces/{namespace}/runs/{run_id}",
+                get(routes::archive::get_run),
+            );
+    }
+    // archive:end
 
     let host_routes = mcp.clone().filter(|registry| registry.has_host_routes());
     if let Some(registry) = mcp {
@@ -1170,6 +1201,18 @@ pub fn build_router_with_mcp(state: Arc<AppState>, mcp: Option<Arc<mcp::McpRegis
             .route("/v2/cost/rate-card", get(routes::cost::get_cost_rate_card));
     }
 
+    // archive:begin
+    #[cfg(feature = "archive")]
+    let router = router
+        .route(
+            "/v2/namespaces/{namespace}/hint_cache_warm",
+            post(routes::scans::hint_cache_warm_v2),
+        )
+        .route(
+            "/v1/namespaces/{namespace}",
+            get(routes::metadata::get_namespace_metadata),
+        );
+    // archive:end
     let router = router
         .route(
             "/v2/vectorstores",

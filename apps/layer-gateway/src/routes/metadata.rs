@@ -47,6 +47,17 @@ pub async fn get_namespace_metadata(
         crate::field_stats::parse_request(&query).map_err(AppError::Validation)?;
     #[cfg(not(feature = "pro"))]
     let _ = &query;
+    // archive:begin
+    #[cfg(feature = "archive")]
+    {
+        // A cold namespace answers from its archive manifest; it is never
+        // hydrated for a metadata read.
+        if let Some(body) = crate::archive::cold_metadata(&state, &namespace).await? {
+            return Ok(Json(body));
+        }
+        crate::archive::hydrate_if_cold(&state, &namespace).await?;
+    }
+    // archive:end
     let start = Instant::now();
     let result = state.turbopuffer().head_namespace(&namespace).await;
     let meta = match result {

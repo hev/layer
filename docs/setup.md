@@ -1,14 +1,46 @@
 # Install and configure Community Edition
 
-Community Edition is the Layer gateway on your turbopuffer account. For local
-development, follow the [CE quickstart](https://hevlayer.com/docs/ce/quickstart):
-export `TURBOPUFFER_API_KEY`, then `docker compose up` starts the gateway and
-the embedding service. Without the key the gateway exits at startup with a
-one-line error telling you to export it.
+Community Edition runs on your machine with Docker: the gateway, the Luxir
+search engine, a CPU embedding service and MinIO object storage. It needs no
+account, license or API key.
 
-## Local development and CI
+```sh
+layer up                       # with the CLI, from any directory
+docker compose up -d --wait    # from a clone of this repository
+```
 
-The gateway sends writes and queries to your turbopuffer account. Clients use
+Both start the same Compose file. Settings go in `~/.hevlayer/ce/.env` for
+`layer up` and in `.env` next to `docker-compose.yml` for a clone;
+[`.env.example`](../.env.example) lists them. `layer up -f FILE` runs your own
+Compose file instead.
+
+## Where your data lives
+
+| Volume | Contents |
+| --- | --- |
+| `minio-data` | What the gateway writes to object storage, in the `layer` bucket: your blobs. |
+| `luxir-data` | Luxir's index files, which hold your indexed rows. |
+
+`layer down` and `docker compose down` keep both volumes. `layer down --clean`
+deletes both. Luxir serves from a local filesystem, so the bucket alone does not
+rebuild the index.
+
+Browse the bucket at `http://localhost:9001` (user `layer`, password
+`layer-local-dev`), or point an S3 client at `http://localhost:9000`. Every port
+binds to `127.0.0.1` only. Change `MINIO_ROOT_PASSWORD` before you expose one.
+
+## Use your turbopuffer account
+
+The gateway can serve from your turbopuffer account instead of Luxir. Set an
+empty `LAYER_STORE_JSON` and your key, then start the stack. Without the key the
+gateway exits at startup with a one-line error telling you to export it.
+
+```sh
+export LAYER_STORE_JSON= TURBOPUFFER_API_KEY=tpuf_...
+docker compose up -d --wait
+```
+
+The gateway sends writes and queries to that account. Clients use
 `http://localhost:8080` as their base URL and send the same key as
 `Authorization: Bearer $TURBOPUFFER_API_KEY`. `TPUF_URL` sets the turbopuffer
 endpoint (default `https://api.turbopuffer.com`).
@@ -32,7 +64,7 @@ jobs:
           docker run -d --name gateway -p 8080:8080 \
             -e TURBOPUFFER_API_KEY -e LAYER_TELEMETRY=off \
             -e AWS_EC2_METADATA_DISABLED=true \
-            hevlayer/layer-gateway:0.9.0
+            hevlayer/layer-gateway:0.9.1
           for _ in $(seq 1 60); do
             if curl --fail --silent http://localhost:8080/health; then exit 0; fi
             sleep 2

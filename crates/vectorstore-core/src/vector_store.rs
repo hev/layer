@@ -19,6 +19,8 @@ pub struct ResolvedVectorStore {
 pub enum ResolvedVectorStoreKind {
     Turbopuffer,
     Search,
+    #[cfg(feature = "luxir")]
+    Luxir,
 }
 
 #[derive(Debug, Clone)]
@@ -256,6 +258,8 @@ fn resolve_vector_store_specs(
                 ResolvedVectorStoreKind::Turbopuffer
             }
             kind if kind.eq_ignore_ascii_case("search") => ResolvedVectorStoreKind::Search,
+            #[cfg(feature = "luxir")]
+            kind if kind.eq_ignore_ascii_case("luxir") => ResolvedVectorStoreKind::Luxir,
             _ => {
                 return Err(VectorStoreError::InvalidSpec {
                     namespace: namespace.to_string(),
@@ -335,11 +339,17 @@ fn resolve_inbound_auth(
         .as_ref()
         .map(|auth| auth.mode)
         .unwrap_or_default();
+    // Luxir holds no credential, so there is no upstream key to check a caller
+    // against: a local gateway may run open. Keyed stores may not.
+    #[cfg(feature = "luxir")]
+    if spec.kind.eq_ignore_ascii_case("luxir") && mode == InboundAuthMode::Open {
+        return Ok(InboundAuth::open());
+    }
     match mode {
         InboundAuthMode::Open => Err(VectorStoreError::InvalidSpec {
             namespace: namespace.to_string(),
             name: store_name.to_string(),
-            message: "open inbound auth is unsupported".to_string(),
+            message: "open inbound auth is only supported for the luxir store kind".to_string(),
         }),
         InboundAuthMode::DeriveFromStore => {
             if let Some(api_key) = upstream_api_key.and_then(trimmed_non_empty) {
@@ -406,6 +416,15 @@ mod tests {
         for kind in ["turbopuffer", "search", "search-embedded"] {
             assert!(resolve_vector_stores_from_json(&raw.replace("placeholder", kind), "test").await.is_err());
         }
+    }
+
+    #[cfg(feature = "luxir")]
+    #[tokio::test]
+    async fn ce_serves_a_local_luxir_with_open_auth() {
+        let raw = r#"{"local":{"kind":"luxir","endpoint":{"url":"http://luxir:9400"},"inboundAuth":{"mode":"open"}}}"#;
+        let resolved = resolve_vector_stores_from_json(raw, "test").await.unwrap();
+        assert_eq!(resolved.stores["local"].kind, ResolvedVectorStoreKind::Luxir);
+        assert!(resolved.inbound_auth.is_open());
     }
 }
 

@@ -35,6 +35,26 @@ pub async fn prometheus_metrics(State(state): State<Arc<AppState>>) -> Response 
 
     match state.metrics.encode() {
         Ok(body) => {
+            // archive:begin
+            #[cfg(feature = "archive")]
+            let body = {
+                let mut body = body;
+                if std::env::var("LAYER_ARCHIVE_FLEET_METRICS").as_deref() == Ok("true") {
+                    if let Some(archive) = state.archive.as_ref() {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(3),
+                            archive.fleet_health(),
+                        )
+                        .await
+                        {
+                            Ok(health) => body.push_str(&health),
+                            Err(_) => body.push_str(layer_archive::fleet::UNAVAILABLE),
+                        }
+                    }
+                }
+                body
+            };
+            // archive:end
             (
                 StatusCode::OK,
                 [("content-type", "text/plain; version=0.0.4; charset=utf-8")],

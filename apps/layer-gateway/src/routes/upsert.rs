@@ -465,6 +465,20 @@ pub(super) async fn write_locked(
         }
 
         if state.turbopuffer().requires_native_wire(&namespace) {
+            // archive:begin
+            #[cfg(feature = "archive")]
+            let live_archive = match state.archive.as_ref() {
+                Some(archive) => {
+                    if let Some((target, engine)) = archive.live_engine(&namespace) {
+                        archive.hydrate_locked(&namespace, &target, &engine).await?;
+                        Some(archive)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
+            };
+            // archive:end
             // RFC 0118: the gateway serves schema `embed` for a store that cannot
             // embed. Vectors are computed before the store's transaction, so a
             // provider failure writes nothing; the store receives plain vectors.
@@ -505,6 +519,12 @@ pub(super) async fn write_locked(
             let filtered = ["delete_by_filter", "patch_by_filter"]
                 .iter()
                 .any(|key| body.get(*key).is_some_and(|v| !v.is_null()));
+            // archive:begin
+            #[cfg(feature = "archive")]
+            if let Some(archive) = live_archive {
+                archive.append(&namespace, &body).await?;
+            }
+            // archive:end
             let response = crate::routes::turbopuffer::passthrough(
                 Arc::clone(&state),
                 "POST",

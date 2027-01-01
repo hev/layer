@@ -1,0 +1,38 @@
+[package]
+name = "layer-archive"
+version.workspace = true
+edition = "2021"
+description = "Layer index archive: a namespace as an open Iceberg v2 / Parquet table in object storage"
+
+[dependencies]
+apache-avro = { version = "0.21", default-features = false }
+arrow-array = "58"
+arrow-buffer = "58"
+arrow-schema = "58"
+async-trait = "0.1"
+bytes = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+futures = "0.3"
+object_store = { version = "0.13", default-features = false, features = ["aws"] }
+parquet = { version = "58", default-features = false, features = ["arrow", "zstd"] }
+reqwest = { version = "0.12", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "sync", "time", "rt"] }
+tracing = "0.1"
+zstd = "0.13"
+uuid = { version = "1", features = ["v4", "v7"] }
+vectorstore-core = { path = "../vectorstore-core", default-features = false }
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+# The benchmark example reads snappy-compressed Cohere shards.
+parquet = { version = "58", default-features = false, features = ["arrow", "zstd", "snap"] }
+axum = "0.8"
+base64 = "0.23"
+hmac = "0.12"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }

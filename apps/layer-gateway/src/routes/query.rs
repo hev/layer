@@ -84,6 +84,15 @@ pub async fn query(
 ) -> Result<Response, AppError> {
     let started = std::time::Instant::now();
     let disable_cache = body.get("disable_cache").and_then(Value::as_bool) == Some(true);
+    // archive:begin
+    #[cfg(feature = "archive")]
+    {
+        if let Some(response) = crate::archive::serve_cold(&state, &namespace, &body).await? {
+            return ensure_performance(&state, &namespace, disable_cache, started, response).await;
+        }
+        crate::archive::hydrate_if_cold(&state, &namespace).await?;
+    }
+    // archive:end
     let response =
         query_dispatch(Arc::clone(&state), namespace.clone(), uri, headers, body).await?;
     ensure_performance(&state, &namespace, disable_cache, started, response).await

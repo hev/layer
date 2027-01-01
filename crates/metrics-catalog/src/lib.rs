@@ -271,6 +271,35 @@ const CATALOG: &[MetricDoc] = &[
         example_promql: "time() - process_start_time_seconds",
         alert: None,
     },
+    // archive:begin
+    MetricDoc {
+        name: "layer_archive_health_scrape_success",
+        kind: MetricKind::Gauge,
+        family: MetricFamily::Storage,
+        labels: &[],
+        description: "Whether the last bounded durable archive health observation succeeded.",
+        example_promql: "layer_archive_health_scrape_success == 0",
+        alert: None,
+    },
+    MetricDoc {
+        name: "layer_archive_oldest_success_timestamp_seconds",
+        kind: MetricKind::Gauge,
+        family: MetricFamily::Storage,
+        labels: &[],
+        description: "Oldest latest successful export timestamp across observed namespaces in their ten most recent runs; zero if any has none.",
+        example_promql: "time() - layer_archive_oldest_success_timestamp_seconds",
+        alert: None,
+    },
+    MetricDoc {
+        name: "layer_archive_recent_failed_runs",
+        kind: MetricKind::Gauge,
+        family: MetricFamily::Storage,
+        labels: &[],
+        description: "Failed runs among the ten most recent persisted runs per observed namespace.",
+        example_promql: "layer_archive_recent_failed_runs",
+        alert: None,
+    },
+    // archive:end
     MetricDoc {
         name: "process_threads",
         kind: MetricKind::Gauge,

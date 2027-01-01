@@ -121,6 +121,24 @@ async fn delete_namespace_inner(
         return Err(AppError::Validation("namespace is required".to_string()));
     }
 
+    // archive:begin
+    #[cfg(feature = "archive")]
+    let live_archive = state
+        .archive
+        .as_ref()
+        .filter(|archive| archive.live_engine(&namespace).is_some());
+    #[cfg(feature = "archive")]
+    let _archive_guard = if live_archive.is_some() {
+        let lock = state
+            .reconcile_locks
+            .entry(namespace.clone())
+            .or_default()
+            .clone();
+        Some(lock.lock_owned().await)
+    } else {
+        None
+    };
+    // archive:end
 
     // Namespace replacement must serialize with strong Function source reads
     // and completion writes just like row mutations.
@@ -166,6 +184,12 @@ async fn delete_namespace_inner(
             )));
         }
 
+        // archive:begin
+        #[cfg(feature = "archive")]
+        if let Some(archive) = live_archive {
+            archive.tombstone(&namespace).await?;
+        }
+        // archive:end
 
         // Keep in-memory invalidation on the request path, before any local I/O
         // cleanup that may later run in the background.

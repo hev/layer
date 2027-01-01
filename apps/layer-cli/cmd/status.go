@@ -123,15 +123,9 @@ func (app App) runStatus(cmd *cobra.Command, flags *globalFlags, sf *statusFlags
 	if sf.timeout <= 0 {
 		return usagef("--timeout must be greater than zero")
 	}
-	format, err := app.outputFormat(flags)
+	format, err := app.formatWithJSON(cmd, flags, sf.jsonOutput)
 	if err != nil {
 		return err
-	}
-	if sf.jsonOutput {
-		if flagChanged(cmd, "output") && format != output.JSON {
-			return usagef("--json cannot be combined with --output %s", format)
-		}
-		format = output.JSON
 	}
 
 	targets, err := app.resolveStatusTargets(cmd, flags, sf)

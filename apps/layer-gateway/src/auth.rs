@@ -167,6 +167,10 @@ fn required_scope(method: &Method, path: &str) -> ApiScope {
 }
 
 fn is_admin_route(method: &Method, path: &str) -> bool {
+    // Starting an archive export or restore reads or loads a whole namespace.
+    if method == Method::POST && path_has_prefix_segments(path, &["v1", "control", "archive"]) {
+        return true;
+    }
     if path_has_prefix_segments(path, &["v2", "keys"]) {
         return true;
     }

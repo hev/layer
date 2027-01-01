@@ -2143,6 +2143,13 @@ pub async fn hint_cache_warm(
     OriginalUri(uri): OriginalUri,
     Query(options): Query<WarmCacheOptions>,
 ) -> Result<Response, AppError> {
+    // archive:begin
+    #[cfg(feature = "archive")]
+    if let Some(response) = crate::archive::try_warm_hint(&state, &namespace).await? {
+        state.cache_debug_state.insert(namespace, true);
+        return Ok(response);
+    }
+    // archive:end
     let response = hint_cache_warm_inner(&state, &namespace, uri, options).await?;
     if response.status().is_success() {
         state.cache_debug_state.insert(namespace, true);
@@ -2150,6 +2157,30 @@ pub async fn hint_cache_warm(
     Ok(response)
 }
 
+// archive:begin
+#[cfg(feature = "archive")]
+pub async fn hint_cache_warm_v2(
+    State(state): State<Arc<AppState>>,
+    Path(namespace): Path<String>,
+    OriginalUri(uri): OriginalUri,
+    Query(options): Query<WarmCacheOptions>,
+) -> Result<Response, AppError> {
+    let query = uri
+        .query()
+        .map(|query| format!("?{query}"))
+        .unwrap_or_default();
+    let uri = format!("/v1/namespaces/{namespace}/hint_cache_warm{query}")
+        .parse::<axum::http::Uri>()
+        .map_err(|error| AppError::Validation(error.to_string()))?;
+    hint_cache_warm(
+        State(state),
+        Path(namespace),
+        OriginalUri(uri),
+        Query(options),
+    )
+    .await
+}
+// archive:end
 
 /// GET /v1/namespaces/{namespace}/_debug/warm_cache
 ///

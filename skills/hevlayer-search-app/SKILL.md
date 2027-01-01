@@ -310,7 +310,7 @@ is more convincing than the result itself.
 ### Before reaching for anything else
 
 Read [`store-capabilities.md`](store-capabilities.md). A `no` in the
-turbopuffer column means the gateway returns:
+store's column means the gateway returns:
 
 ```json
 {"error": "UnsupportedByStore", "store": "turbopuffer", "route": "…", "message": "…"}

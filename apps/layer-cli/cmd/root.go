@@ -27,6 +27,8 @@ Usage:
   layer [global flags] <command> [args]
 
 Commands:
+  up                        Start Layer Community Edition locally with Docker
+  down [--clean]            Stop the local stack (--clean also deletes its data)
   archive export NS          Export a namespace into the index archive (experimental)
   archive restore NS         Rebuild a namespace in an empty engine from the archive
   archive status NS          Show a namespace's archived table and recent runs
@@ -192,6 +194,7 @@ func (app App) newRootCommand() *cobra.Command {
 	root.AddCommand(newArchiveCommand(app, flags))
 	root.AddCommand(newAskCommand(app, flags))
 	root.AddCommand(newBrowseCommand(app, flags))
+	root.AddCommand(newDownCommand(app, flags))
 	root.AddCommand(newEnvCommand(app, flags))
 	root.AddCommand(newInitCommand(app, flags))
 	root.AddCommand(newIndexCommand(app, flags))
@@ -201,6 +204,7 @@ func (app App) newRootCommand() *cobra.Command {
 	root.AddCommand(newRunCommand(app, flags))
 	root.AddCommand(newStatusCommand(app, flags))
 	root.AddCommand(newUdfCommand(app, flags))
+	root.AddCommand(newUpCommand(app, flags))
 	root.AddCommand(newVectorstoreCommand(app, flags))
 	root.AddCommand(newWarehouseCommand(app, flags))
 	root.AddCommand(newVersionCommand(app))
@@ -244,6 +248,18 @@ func (app App) outputFormat(flags *globalFlags) (string, error) {
 		return format, cliError{message: err.Error(), code: ExitUsage}
 	}
 	return format, nil
+}
+
+// formatWithJSON resolves -o for commands that also take --json.
+func (app App) formatWithJSON(cmd *cobra.Command, flags *globalFlags, jsonOutput bool) (string, error) {
+	format, err := app.outputFormat(flags)
+	if err != nil || !jsonOutput {
+		return format, err
+	}
+	if flagChanged(cmd, "output") && format != output.JSON {
+		return format, usagef("--json cannot be combined with --output %s", format)
+	}
+	return output.JSON, nil
 }
 
 func (app App) clientFor(resolved config.Resolved) *hevlayer.Client {

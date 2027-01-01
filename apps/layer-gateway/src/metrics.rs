@@ -2185,6 +2185,12 @@ struct MetricsTurbopufferClient {
 
 #[async_trait]
 impl TurbopufferClient for MetricsTurbopufferClient {
+    // luxir:begin
+    #[cfg(feature = "luxir")]
+    fn luxir_http(&self, store: &str) -> Option<&vectorstore_core::luxir::LuxirClient> {
+        self.inner.luxir_http(store)
+    }
+    // luxir:end
 
     fn supports_projected_source_rows(&self, namespace: &str) -> bool {
         self.inner.supports_projected_source_rows(namespace)

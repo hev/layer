@@ -2,70 +2,95 @@
 
 # Store capability matrix
 
-Which wire features the gateway serves on turbopuffer, the store Community
-Edition runs on. `no` means the gateway returns
+Which wire features the gateway serves on turbopuffer and Luxir, the stores
+Community Edition runs on. `no` means the gateway returns
 `422 UnsupportedByStore` naming the feature — it is a declared gap, not a bug,
 and not something to work around in the application tier.
 
 `partial` means the feature is served with the limit named in the notes below.
 
-| Feature | Docs | turbopuffer |
-| --- | --- | --- |
-| Namespace/schema CRUD and listing | [api/namespace-metadata](https://hevlayer.com/docs/api/namespace-metadata) | yes |
-| Row upserts | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Column upserts | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Delete by ID | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Single/batch fetch | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Dense top-k (ANN) | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Cosine / squared-Euclidean distance | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| BM25 text rank | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| HybridText rank operator (gateway dense + text RRF) | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Attribute projection (include_attributes / exclude_attributes) | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Eq / NotEq / Gt / Gte / Lt / Lte / In; And / Or | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Not / NotIn filters | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Contains / ContainsAny filters and their Not forms | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Regex filters | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Other filter operators | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Fuzzy text filters | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Advanced text rank expressions | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Multi-vector ANN | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Sparse rank | [api/query](https://hevlayer.com/docs/api/query) | no |
-| Multiple vector/text fields | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Multi-query queries body / rerank_by (client-composed hybrid) | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Ranked cursor / searchAfter | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Ordered scans | [api/scans](https://hevlayer.com/docs/api/scans) | yes |
-| Facets | [api/scans](https://hevlayer.com/docs/api/scans) | partial |
-| Latest-row relation and scalar aggregates | [api/latest-relation](https://hevlayer.com/docs/api/latest-relation) | partial |
-| Aggregates / group_by | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Delete by filter | [api/write](https://hevlayer.com/docs/api/write) | partial |
-| Row patches | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Column patches | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Conditional writes | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Copy namespace | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Branch namespace | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Vendor encryption controls | [api/write](https://hevlayer.com/docs/api/write) | yes |
-| Arrow IPC import | [api/write](https://hevlayer.com/docs/api/write) | no |
-| Export formats | [api/scans](https://hevlayer.com/docs/api/scans) | yes |
-| Backend warm hints | [api/warm-cache](https://hevlayer.com/docs/api/warm-cache) | yes |
-| Backend stability / watermark signals | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Backend snapshot integration | [api/snapshots](https://hevlayer.com/docs/api/snapshots) | yes |
-| UDF discovery / writeback primitives | [api/data-supply](https://hevlayer.com/docs/api/data-supply) | yes |
-| Arbitrary vendor administrative passthrough | [api/introduction](https://hevlayer.com/docs/api/introduction) | yes |
-| Embedding expressions / schema | [api/embed](https://hevlayer.com/docs/api/embed) | yes |
-| Query by stored vector ID | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| as_of / between filters | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Collapse: one result per group (gateway-grouped) | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Fused leg provenance | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Auto query routing | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Query scatter/gather | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| Wire vector encoding | [api/query](https://hevlayer.com/docs/api/query) | yes |
-| One-call search (embed, text legs, RRF, rerank) | [api/search](https://hevlayer.com/docs/api/search) | yes |
+| Feature | Docs | turbopuffer | Luxir |
+| --- | --- | --- | --- |
+| Namespace/schema CRUD and listing | [api/namespace-metadata](https://hevlayer.com/docs/api/namespace-metadata) | yes | partial |
+| Row upserts | [api/write](https://hevlayer.com/docs/api/write) | yes | yes |
+| Column upserts | [api/write](https://hevlayer.com/docs/api/write) | yes | yes |
+| Delete by ID | [api/write](https://hevlayer.com/docs/api/write) | yes | yes |
+| Single/batch fetch | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Dense top-k (ANN) | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Cosine / squared-Euclidean distance | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| BM25 text rank | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| HybridText rank operator (gateway dense + text RRF) | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Attribute projection (include_attributes / exclude_attributes) | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Eq / NotEq / Gt / Gte / Lt / Lte / In; And / Or | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Not / NotIn filters | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Contains / ContainsAny filters and their Not forms | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Regex filters | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Other filter operators | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Fuzzy text filters | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Advanced text rank expressions | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Multi-vector ANN | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Sparse rank | [api/query](https://hevlayer.com/docs/api/query) | no | no |
+| Multiple vector/text fields | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Multi-query queries body / rerank_by (client-composed hybrid) | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Ranked cursor / searchAfter | [api/query](https://hevlayer.com/docs/api/query) | yes | no |
+| Ordered scans | [api/scans](https://hevlayer.com/docs/api/scans) | yes | partial |
+| Facets | [api/scans](https://hevlayer.com/docs/api/scans) | partial | partial |
+| Latest-row relation and scalar aggregates | [api/latest-relation](https://hevlayer.com/docs/api/latest-relation) | partial | partial |
+| Aggregates / group_by | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Delete by filter | [api/write](https://hevlayer.com/docs/api/write) | partial | partial |
+| Row patches | [api/write](https://hevlayer.com/docs/api/write) | yes | partial |
+| Column patches | [api/write](https://hevlayer.com/docs/api/write) | yes | partial |
+| Conditional writes | [api/write](https://hevlayer.com/docs/api/write) | yes | partial |
+| Copy namespace | [api/write](https://hevlayer.com/docs/api/write) | yes | partial |
+| Branch namespace | [api/write](https://hevlayer.com/docs/api/write) | yes | partial |
+| Vendor encryption controls | [api/write](https://hevlayer.com/docs/api/write) | yes | no |
+| Arrow IPC import | [api/write](https://hevlayer.com/docs/api/write) | no | no |
+| Export formats | [api/scans](https://hevlayer.com/docs/api/scans) | yes | partial |
+| Backend warm hints | [api/warm-cache](https://hevlayer.com/docs/api/warm-cache) | yes | partial |
+| Backend stability / watermark signals | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Backend snapshot integration | [api/snapshots](https://hevlayer.com/docs/api/snapshots) | yes | no |
+| UDF discovery / writeback primitives | [api/data-supply](https://hevlayer.com/docs/api/data-supply) | yes | no |
+| Arbitrary vendor administrative passthrough | [api/introduction](https://hevlayer.com/docs/api/introduction) | yes | no |
+| Embedding expressions / schema | [api/embed](https://hevlayer.com/docs/api/embed) | yes | partial |
+| Query by stored vector ID | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| as_of / between filters | [api/query](https://hevlayer.com/docs/api/query) | yes | no |
+| Collapse: one result per group (gateway-grouped) | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| Fused leg provenance | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Auto query routing | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Query scatter/gather | [api/query](https://hevlayer.com/docs/api/query) | yes | partial |
+| Wire vector encoding | [api/query](https://hevlayer.com/docs/api/query) | yes | yes |
+| One-call search (embed, text legs, RRF, rerank) | [api/search](https://hevlayer.com/docs/api/search) | yes | partial |
 
 ## Notes
 
+- **Namespace/schema CRUD and listing** on Luxir: Any turbopuffer name; one whose escaped Luxir collection name exceeds 255 bytes returns 422 namespace.name. Metadata PATCH stores the pinning configuration only: Luxir serves from local storage, so pinning provisions no replicas
+- **Cosine / squared-Euclidean distance** on Luxir: cosine_distance, euclidean_squared and dot_product; a vector attribute's metric is fixed at creation
+- **HybridText rank operator (gateway dense + text RRF)** on Luxir: HybridText with BM25 + dense + fuzzy legs, gateway RRF
+- **Regex filters** on Luxir: Regex and IRegex on string and []string attributes (any element matches); Luxir's anchored regex syntax
+- **Other filter operators** on Luxir: Scalar string Glob, NotGlob, IGlob and NotIGlob with *, ?, [...] classes and {a,b} alternation, and ContainsAllTokens on full-text attributes
+- **Fuzzy text filters** on Luxir: Token-level byte-wise Levenshtein (max edit distance 0-2); multi-word queries AND per-token clauses; constant_score 1.0 for rank_by; Luxir's 50/64 expansion cap applies
+- **Advanced text rank expressions** on Luxir: Sum, Max, Product score combinations over ANN, BM25, Fuzzy and Glob legs; Product(weight, leg) weighted legs; BM25 last_as_prefix
+- **Multi-query queries body / rerank_by (client-composed hybrid)** on Luxir: Independent legs or RRF over BM25 and dense legs; weighted RRF is fused in the gateway
+- **Ordered scans** on Luxir: Ordered by id ascending only
 - **Facets** on turbopuffer: Native wire request only; the optional portable adapter primitive is unavailable.
+- **Facets** on Luxir: Scalar attributes, standalone or on ranked queries; on multi-query bodies (independent legs, RRF and weighted RRF) facets count every document any leg returned
 - **Latest-row relation and scalar aggregates** on turbopuffer: Complete bounded source scan with strong per-page reads; observed consistency only, no snapshot or joins.
+- **Latest-row relation and scalar aggregates** on Luxir: Complete bounded source scan in id order; observed consistency only, no snapshot or joins
+- **Aggregates / group_by** on Luxir: Count, Sum, Avg, Min, Max, and Distinct (cardinality), optionally grouped by string, integer, bool or datetime attributes natively, or ForEachUnique over arrays of those (groups in key order, null keys supported). A float group key is grouped in the gateway from up to 250,000 matching rows; more returns 422 aggregate_by.group_scan_limit
 - **Delete by filter** on turbopuffer: Native wire request only; the optional portable adapter primitive is unavailable.
+- **Delete by filter** on Luxir: Matching ids are resolved, then deleted in one all-or-none request; not atomic with concurrent writes
+- **Row patches** on Luxir: Read-modify-write in the gateway: not atomic with concurrent writes to the same row
+- **Column patches** on Luxir: Read-modify-write in the gateway: not atomic with concurrent writes to the same row
+- **Conditional writes** on Luxir: Read-then-write in the gateway: rows are read, conditions evaluated, then written in one all-or-none request; not atomic with writes that bypass the gateway
+- **Copy namespace** on Luxir: Copies schema and documents within the same Luxir install; external source_api_key/source_region is unsupported
+- **Branch namespace** on Luxir: Copies schema and documents within the same Luxir install; external source_api_key/source_region is unsupported
+- **Export formats** on Luxir: Complete bounded projected source (scans/rows) and scan jobs over ordered id pages; JSON only
+- **Backend warm hints** on Luxir: Accepted as a no-op: Luxir serves from local storage
+- **Embedding expressions / schema** on Luxir: Gateway-resolved embedding (RFC 0118); profiles persist in the Luxir install
+- **Fused leg provenance** on Luxir: Gateway-fused HybridText/Auto legs over BM25, dense and fuzzy
+- **Auto query routing** on Luxir: Gateway routing over BM25, dense and fuzzy legs
+- **Query scatter/gather** on Luxir: Gateway-fused HybridText/Auto legs over BM25, dense and fuzzy
+- **One-call search (embed, text legs, RRF, rerank)** on Luxir: BM25 + dense + fuzzy subset: one BM25 leg per full-text attribute, fuzzy legs on attributes with schema.fuzzy
 
 ## Full-text ranking
 
@@ -74,7 +99,7 @@ BM25-class scoring; tokenization differs; fused order may differ across backends
 ## Reading a 422
 
 ```json
-{"error": "UnsupportedByStore", "store": "turbopuffer", "route": "/v2/namespaces/x/query", "message": "..."}
+{"error": "UnsupportedByStore", "store": "luxir", "route": "/v2/namespaces/x/query", "message": "..."}
 ```
 
 The gateway never silently drops an unsupported predicate or substitutes a

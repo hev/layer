@@ -340,6 +340,13 @@ fn any_unindexed_bytes_nonzero(value: &Value) -> bool {
 
 #[async_trait]
 pub trait TurbopufferClient: Send + Sync {
+    // luxir:begin
+    /// Resolve the exact store authorized by the gateway, without a second routing lookup.
+    #[cfg(feature = "luxir")]
+    fn luxir_http(&self, _store: &str) -> Option<&crate::luxir::LuxirClient> {
+        None
+    }
+    // luxir:end
 
     /// Adapters that must see the complete wire request before gateway parsing
     /// (including unknown options and numeric IDs) opt out of portable writes
@@ -888,6 +895,12 @@ impl RoutingTurbopufferClient {
 
 #[async_trait]
 impl TurbopufferClient for RoutingTurbopufferClient {
+    // luxir:begin
+    #[cfg(feature = "luxir")]
+    fn luxir_http(&self, store: &str) -> Option<&crate::luxir::LuxirClient> {
+        self.clients.get(store)?.luxir_http(store)
+    }
+    // luxir:end
 
     fn supports_projected_source_rows(&self, namespace: &str) -> bool {
         self.client_for_namespace(Some(namespace))

@@ -2753,6 +2753,205 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Error"
+  "/v1/control/archive/exports":
+    post:
+      operationId: createArchiveExport
+      summary: Export a namespace into the index archive
+      description: 'Experimental. Starts an export: the whole namespace is read from
+        its engine, vectors included, and committed as one Iceberg snapshot in the
+        archive. Each export replaces the table''s contents; earlier snapshots keep
+        their own files. No embedding is involved. Returns the run; poll `getArchiveRun`
+        until its `state` is `succeeded` or `failed`. Requires the index archive to
+        be enabled (`archive.enabled`) and an admin key.
+
+        '
+      tags:
+      - archive
+      x-hevlayer-store-support:
+        turbopuffer: supported
+        search: unsupported
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ArchiveExportRequest"
+      responses:
+        '202':
+          description: The export run was started
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArchiveRun"
+        '403':
+          description: The namespace is outside `archive.namespaces`, or the key is
+            not an admin key
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: The archive is not enabled, or the store or the run to resume
+            does not exist
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: Another archive run is in progress for the namespace
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '422':
+          description: Invalid request, for example a namespace name the archive cannot
+            hold
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: The archive object store is unavailable, or the Job could not
+            be created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/control/archive/restores":
+    post:
+      operationId: createArchiveRestore
+      summary: Restore a namespace from the index archive into an empty engine
+      description: 'Experimental. Starts a restore: the namespace is created in the
+        target store from the archived schema, the latest snapshot is loaded through
+        the store''s ordinary write API, and the result is verified (row count, a
+        sample of rows compared attribute for attribute and vector for vector, and
+        no embedding requests). The target must not already hold rows for the namespace.
+        Returns the run; poll `getArchiveRun` until its `state` is `succeeded` or
+        `failed`. Requires the index archive to be enabled and an admin key.
+
+        '
+      tags:
+      - archive
+      x-hevlayer-store-support:
+        turbopuffer: supported
+        search: unsupported
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/ArchiveRestoreRequest"
+      responses:
+        '202':
+          description: The restore run was started
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArchiveRun"
+        '403':
+          description: The namespace is outside `archive.namespaces`, or the key is
+            not an admin key
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: The archive is not enabled, the namespace is not archived,
+            or the store does not exist
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: The namespace has no snapshot yet, or another archive run is
+            in progress for it
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '422':
+          description: Invalid request
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: The archive object store is unavailable, or the Job could not
+            be created
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/control/archive/namespaces/{namespace}":
+    get:
+      operationId: getArchiveNamespace
+      summary: Archive status of a namespace
+      description: 'Experimental. The manifest''s facts about the namespace''s table
+        and engines, and its most recent export and restore runs. The table block
+        is repaired from the Iceberg metadata before it is returned.
+
+        '
+      tags:
+      - archive
+      x-hevlayer-store-support:
+        turbopuffer: supported
+        search: unsupported
+      parameters:
+      - "$ref": "#/components/parameters/namespace"
+      responses:
+        '200':
+          description: Archive status
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArchiveNamespace"
+        '403':
+          description: The namespace is outside `archive.namespaces`
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: The archive is not enabled, or the namespace has no manifest
+            and no runs
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+  "/v1/control/archive/namespaces/{namespace}/runs/{run_id}":
+    get:
+      operationId: getArchiveRun
+      summary: One archive export or restore run
+      description: 'Experimental. The run''s state, the time each phase took, and
+        its result once it has finished.
+
+        '
+      tags:
+      - archive
+      x-hevlayer-store-support:
+        turbopuffer: supported
+        search: unsupported
+      parameters:
+      - "$ref": "#/components/parameters/namespace"
+      - name: run_id
+        in: path
+        required: true
+        schema:
+          type: string
+        description: The run id returned when the run was started.
+      responses:
+        '200':
+          description: The run
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ArchiveRun"
+        '404':
+          description: The archive is not enabled, or the run does not exist
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
 components:
   parameters:
     namespace:
@@ -6426,6 +6625,273 @@ components:
         total_ms:
           type: integer
           format: int64
+    ArchiveExportRequest:
+      type: object
+      required:
+      - namespace
+      additionalProperties: false
+      properties:
+        namespace:
+          type: string
+          description: The namespace to export.
+        store:
+          type: string
+          description: The VectorStore to read. Defaults to the store the namespace
+            routes to.
+        distanceMetric:
+          type: string
+          enum:
+          - cosine_distance
+          - euclidean_squared
+          - dot_product
+          description: 'The namespace''s distance metric, for an engine whose schema
+            does not report one. Needed on the first export only; later exports read
+            it from the manifest.
+
+            '
+        resume:
+          type: string
+          description: Id of a failed export run to continue from its checkpoint.
+    ArchiveRestoreRequest:
+      type: object
+      required:
+      - namespace
+      additionalProperties: false
+      properties:
+        namespace:
+          type: string
+          description: The namespace to restore.
+        store:
+          type: string
+          description: The VectorStore to load. Defaults to the store the namespace
+            routes to.
+    ArchiveRunPhase:
+      type: object
+      required:
+      - name
+      - seconds
+      properties:
+        name:
+          type: string
+          description: 'Export phases are `schema`, `scan`, `commit` and `manifest`.
+            Restore phases are `manifest`, `create`, `load`, `verify-count`, `verify-sample`
+            and `engines`.
+
+            '
+        seconds:
+          type: number
+          description: Wall-clock seconds the phase took.
+        detail:
+          type: object
+          additionalProperties: true
+          description: Phase-specific counts and sub-timings.
+    ArchiveRun:
+      type: object
+      required:
+      - id
+      - kind
+      - namespace
+      - store
+      - state
+      - startedAt
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum:
+          - export
+          - restore
+        namespace:
+          type: string
+        store:
+          type: string
+          description: The VectorStore the run reads from (export) or loads into (restore).
+        state:
+          type: string
+          enum:
+          - running
+          - succeeded
+          - failed
+        startedAt:
+          type: string
+          format: date-time
+        heartbeatAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+          description: When the run last saved its record.
+        finishedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+        error:
+          type:
+          - string
+          - 'null'
+          description: Why the run failed.
+        phases:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ArchiveRunPhase"
+        rows:
+          type: integer
+          format: int64
+          description: Rows exported or loaded so far.
+        checkpoint:
+          type: object
+          additionalProperties: true
+          description: Where a failed export resumes. Present only on an unfinished
+            export.
+        result:
+          type: object
+          additionalProperties: true
+          description: 'The finished run''s report. An export reports `rows`, `logicalBytes`,
+            `dataFiles`, `fileBytes`, `snapshotId`, `metadataVersion` and `tableLocation`.
+            A restore reports `rows`, `writes`, `dataFiles`, `fileBytes`, `snapshotId`
+            and `verification`.
+
+            '
+    ArchiveTable:
+      type: object
+      required:
+      - format
+      - location
+      - metadataVersion
+      - snapshotId
+      - compactedSeq
+      - rowCount
+      - logicalBytes
+      properties:
+        format:
+          type: string
+          enum:
+          - iceberg
+        location:
+          type: string
+          description: Absolute table location (`s3://…/table` or `abfss://…/table`).
+        metadataVersion:
+          type: integer
+          format: int64
+        snapshotId:
+          type: integer
+          format: int64
+        compactedSeq:
+          type: integer
+          format: int64
+          description: Highest write sequence in the snapshot. `0` for an export.
+        rowCount:
+          type: integer
+          format: int64
+        logicalBytes:
+          type: integer
+          format: int64
+          description: Value-based size of the snapshot's rows.
+    ArchiveEngine:
+      type: object
+      required:
+      - store
+      - kind
+      - engineVersion
+      - appliedSeq
+      - loadedAt
+      - loadedFromSnapshot
+      properties:
+        store:
+          type: string
+        kind:
+          type: string
+        engineVersion:
+          type: string
+        appliedSeq:
+          type: integer
+          format: int64
+          description: A lower bound on the write sequence applied to the engine.
+        loadedAt:
+          type: string
+          format: date-time
+        loadedFromSnapshot:
+          type: integer
+          format: int64
+    ArchiveManifestSummary:
+      type: object
+      description: 'The facts `_layer.json` holds about a namespace. `table` is absent
+        until the first export commits.
+
+        '
+      required:
+      - formatVersion
+      - incarnation
+      - createdAt
+      - mode
+      - schemaVersion
+      - attributes
+      - vectors
+      - engines
+      properties:
+        formatVersion:
+          type: integer
+        incarnation:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        mode:
+          type: string
+          enum:
+          - snapshot
+          - write-ahead
+        schemaVersion:
+          type: integer
+          format: int64
+        attributes:
+          type: integer
+          description: Number of archived attributes.
+        vectors:
+          type: object
+          additionalProperties: true
+          description: Vector columns by name, each with `type`, `dimensions` and
+            `metric`.
+        table:
+          "$ref": "#/components/schemas/ArchiveTable"
+        engines:
+          type: array
+          items:
+            "$ref": "#/components/schemas/ArchiveEngine"
+        deletedAt:
+          type:
+          - string
+          - 'null'
+          format: date-time
+    ArchiveNamespace:
+      type: object
+      description: 'A namespace''s archive status. `manifest` is absent when the namespace
+        has runs but no manifest yet.
+
+        '
+      required:
+      - namespace
+      - archived
+      - manifestUrl
+      - runs
+      properties:
+        namespace:
+          type: string
+        archived:
+          type: boolean
+          description: True once the namespace has a committed snapshot.
+        manifestUrl:
+          type: string
+          description: Absolute URL of the namespace's `_layer.json`.
+        manifest:
+          "$ref": "#/components/schemas/ArchiveManifestSummary"
+        runs:
+          type: array
+          description: The most recent runs, newest first.
+          items:
+            "$ref": "#/components/schemas/ArchiveRun"
     Error:
       type: object
       required:

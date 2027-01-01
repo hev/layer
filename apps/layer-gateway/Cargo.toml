@@ -5,13 +5,16 @@ edition = "2021"
 autotests = false
 
 [features]
-default = []
+default = ["luxir", "archive"]
+luxir = ["vectorstore-core/luxir"]
+archive = ["dep:layer-archive"]
 work-identity = ["dep:sqlx", "uuid/serde"]
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pro", "field-stats-capture", "cdc-capture"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("pro", "field-stats-capture", "cdc-capture", "luxir", "archive"))'] }
 [dependencies]
 layer-sql = { path = "../../crates/layer-sql" }
+layer-archive = { path = "../../crates/layer-archive", optional = true }
 serde_yaml = "0.9"
 layer-original = { path = "../../crates/layer-original" }
 axum = "0.8"

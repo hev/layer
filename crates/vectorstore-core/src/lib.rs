@@ -5,6 +5,8 @@ pub mod delete_timing;
 pub mod document_cache;
 pub mod grouped_aggregate;
 pub mod latest_relation;
+#[cfg(feature = "luxir")]
+pub mod luxir;
 pub mod models;
 pub mod namespace_pattern;
 pub mod s3;

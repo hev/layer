@@ -33,6 +33,8 @@ fn main() {
     let stores = [
         HttpTurbopufferClient::new("", "http://localhost").capabilities(),
         HttpSearchClient::new(None, "http://localhost").capabilities(),
+        #[cfg(feature = "luxir")]
+        vectorstore_core::luxir::CAPABILITIES,
     ];
     let features: Vec<Value> = WireFeature::ALL.iter().map(|&feature| {
         let coverage: serde_json::Map<String, Value> = stores.iter().map(|store| {

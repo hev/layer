@@ -5,9 +5,10 @@ edition = "2021"
 
 [features]
 default = []
+luxir = []
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("kube"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("kube", "luxir"))'] }
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"

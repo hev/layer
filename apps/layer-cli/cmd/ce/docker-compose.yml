@@ -1,0 +1,161 @@
+# hev layer Community Edition: the gateway, the Luxir search engine, a CPU
+# embedding service and MinIO object storage on your machine. No account,
+# license or API key.
+#
+#   layer up                       # the CLI embeds this file
+#   docker compose up -d --wait    # the same stack from a clone
+#
+# Where state lives:
+#   minio-data  What the gateway writes to object storage, in the `layer`
+#               bucket: blobs in Community Edition, plus an archive of every
+#               row in builds that have the index archive. Browse it at
+#               http://127.0.0.1:9001.
+#   luxir-data  Luxir's index files. Luxir serves from a local filesystem and
+#               has no S3 backend, so indexed rows live here.
+# Stopping the stack keeps both; `layer down --clean` deletes both.
+name: hevlayer-ce
+
+services:
+  minio:
+    # Community build of MinIO, pinned by digest like every MinIO reference in
+    # this project. The ports are loopback only: these are local credentials.
+    image: ${MINIO_IMAGE:-pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372}
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${MINIO_PORT:-9000}:9000"
+      - "127.0.0.1:${MINIO_CONSOLE_PORT:-9001}:9001"
+    networks: [default, storage]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-layer}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-layer-local-dev}
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: [CMD, curl, -fsS, "http://127.0.0.1:9000/minio/health/ready"]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  minio-init:
+    # One shot: creates the bucket if it is missing, then exits 0. The gateway
+    # waits for that.
+    image: ${MINIO_MC_IMAGE:-pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd}
+    restart: "no"
+    networks: [storage]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-layer}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-layer-local-dev}
+      LAYER_BUCKET: ${LAYER_BUCKET:-layer}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" >/dev/null
+        mc mb --ignore-existing "local/$$LAYER_BUCKET"
+    depends_on:
+      minio:
+        condition: service_healthy
+  luxir:
+    # Reachable only from the gateway: Luxir has no authentication of its own.
+    image: ${LUXIR_IMAGE:-hevlayer/luxir:0.9.1}
+    restart: unless-stopped
+    networks: [luxir]
+    volumes:
+      - luxir-data:/data
+    healthcheck:
+      # bash /dev/tcp because the image has no curl.
+      test:
+        - CMD
+        - bash
+        - -ec
+        - exec 3<>/dev/tcp/127.0.0.1/9400; printf 'GET /health HTTP/1.0\r\n\r\n' >&3; grep -q '200 OK' <&3
+      interval: 3s
+      timeout: 3s
+      retries: 40
+  embed:
+    # Bundled CPU embedding sidecar (RFC 0120). The image bakes both stock
+    # models (all-MiniLM-L6-v2 and bge-small-en-v1.5, 384 dimensions), so it
+    # needs no account, key, GPU or download after the image pull. It is
+    # reachable only from the gateway over the internal `embed` network: no
+    # host port, and no route out of the machine.
+    image: ${EMBED_IMAGE:-hevlayer/layer-embed:0.9.1}
+    restart: unless-stopped
+    networks: [embed]
+    healthcheck:
+      # Ready means both models verified, loaded and warmed; live-but-loading
+      # answers 503. bash /dev/tcp because the image has no curl.
+      test:
+        - CMD
+        - bash
+        - -ec
+        - exec 3<>/dev/tcp/127.0.0.1/8081; printf 'GET /health/ready HTTP/1.0\r\n\r\n' >&3; grep -q '200 OK' <&3
+      interval: 5s
+      timeout: 3s
+      retries: 60
+      start_period: 120s
+  gateway:
+    image: ${GATEWAY_IMAGE:-hevlayer/layer-gateway:0.9.1}
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
+    networks: [default, storage, luxir, embed]
+    environment:
+      PORT: "8080"
+      LAYER_LICENSE: ${HEVLAYER_LICENSE:-}
+      LAYER_TELEMETRY: "off"
+      LAYER_EMBED_URL: http://embed:8081
+      # Store: the bundled Luxir, no inbound key. Set LAYER_STORE_JSON to
+      # another store, or to an empty value to use your turbopuffer account
+      # through TURBOPUFFER_API_KEY.
+      LAYER_STORE_JSON: '${LAYER_STORE_JSON-{"local":{"kind":"luxir","endpoint":{"url":"http://luxir:9400"},"inboundAuth":{"mode":"open"}}}}'
+      LAYER_LUXIR_INSTALL_MODE: dedicated
+      TURBOPUFFER_API_KEY: ${TURBOPUFFER_API_KEY:-}
+      TPUF_URL: ${TPUF_URL:-https://api.turbopuffer.com}
+      # Object storage: the MinIO bucket above.
+      OBJECT_STORE_URL: s3://${LAYER_BUCKET:-layer}
+      S3_ENDPOINT: http://minio:9000
+      S3_REGION: us-east-1
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: ${MINIO_ROOT_USER:-layer}
+      AWS_SECRET_ACCESS_KEY: ${MINIO_ROOT_PASSWORD:-layer-local-dev}
+      AWS_EC2_METADATA_DISABLED: "true"
+      LAYER_BLOB_STORAGE: s3
+      # Index archive: every row as an open Iceberg/Parquet table under
+      # s3://<bucket>/index. A gateway image built without the archive, which
+      # includes the Community Edition image, ignores these settings.
+      LAYER_ARCHIVE_ENABLED: "true"
+      LAYER_ARCHIVE_URL: s3://${LAYER_BUCKET:-layer}/index
+      LAYER_ARCHIVE_NAMESPACES: "*"
+      LAYER_ARCHIVE_MODE: write-ahead
+      LAYER_ARCHIVE_COMPACT_INTERVAL_SECS: "60"
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+      luxir:
+        condition: service_healthy
+      embed:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - bash
+        - -ec
+        - exec 3<>/dev/tcp/127.0.0.1/8080; printf 'GET /health HTTP/1.0\r\n\r\n' >&3; grep -q '200 OK' <&3
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+volumes:
+  minio-data:
+  luxir-data:
+
+networks:
+  default: {}
+  # Internal networks have no route off the machine. The gateway joins each one
+  # to reach its sidecar; the sidecars cannot reach one another.
+  storage:
+    internal: true
+  luxir:
+    internal: true
+  embed:
+    internal: true

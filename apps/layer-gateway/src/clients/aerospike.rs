@@ -830,6 +830,7 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[cfg(feature = "pro")]
     #[test]
     fn namespace_purge_skips_impossible_sets_without_truncating_valid_names() {
         let baseline = "hevlayer-baseline-1790949129792-multivector";
@@ -1070,6 +1071,7 @@ mod tests {
         assert_eq!(slow.calls.load(Ordering::SeqCst), 2);
     }
 
+    #[cfg(feature = "pro")]
     #[test]
     fn scanned_id_prefers_user_key_then_document_id() {
         let mut doc = HashMap::new();
